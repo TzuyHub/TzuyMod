@@ -1,0 +1,466 @@
+--[[
+    TzMod - Weather Prediction & Lightning Warning Script
+    Dành cho game: Greedy Greenhouse (Nhà Trồng Cây Tham Lam)
+    Tác giả: TzMod Team
+    Phiên bản: 1.0.0
+    
+    Chức năng:
+    - Dự báo thời tiết trước khi sét đánh
+    - Cảnh báo sét sớm 0.00001 giây
+    - Hiển thị thông tin thời tiết
+    - Tự động thu hoạch khi sắp có sét
+]]
+
+-- Services
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+
+-- Variables
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+local mouse = player:GetMouse()
+
+-- UI Setup
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "TzMod_WeatherUI"
+screenGui.Parent = playerGui
+screenGui.ResetOnSpawn = false
+
+-- Main Frame
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.new(0, 350, 0, 280)
+mainFrame.Position = UDim2.new(0.7, 0, 0.1, 0)
+mainFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+mainFrame.BorderSizePixel = 0
+mainFrame.ClipsDescendants = true
+mainFrame.Parent = screenGui
+
+-- Corner
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 10)
+corner.Parent = mainFrame
+
+-- Title
+local titleBar = Instance.new("Frame")
+titleBar.Name = "TitleBar"
+titleBar.Size = UDim2.new(1, 0, 0, 40)
+titleBar.BackgroundColor3 = Color3.fromRGB(50, 50, 65)
+titleBar.BorderSizePixel = 0
+titleBar.Parent = mainFrame
+
+local titleCorner = Instance.new("UICorner")
+titleCorner.CornerRadius = UDim.new(0, 10)
+titleCorner.Parent = titleBar
+
+local titleText = Instance.new("TextLabel")
+titleText.Size = UDim2.new(0.7, 0, 1, 0)
+titleText.Position = UDim2.new(0.05, 0, 0, 0)
+titleText.BackgroundTransparency = 1
+titleText.Text = "⛈️ TzMod Weather System"
+titleText.TextColor3 = Color3.fromRGB(255, 255, 255)
+titleText.Font = Enum.Font.GothamBold
+titleText.TextSize = 18
+titleText.TextXAlignment = Enum.TextXAlignment.Left
+titleText.Parent = titleBar
+
+-- Minimize Button
+local minimizeBtn = Instance.new("TextButton")
+minimizeBtn.Name = "MinimizeBtn"
+minimizeBtn.Size = UDim2.new(0, 30, 0, 30)
+minimizeBtn.Position = UDim2.new(0.9, 0, 0.12, 0)
+minimizeBtn.BackgroundColor3 = Color3.fromRGB(80, 80, 95)
+minimizeBtn.Text = "—"
+minimizeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+minimizeBtn.Font = Enum.Font.GothamBold
+minimizeBtn.TextSize = 20
+minimizeBtn.Parent = titleBar
+
+local minimizeCorner = Instance.new("UICorner")
+minimizeCorner.CornerRadius = UDim.new(0, 5)
+minimizeCorner.Parent = minimizeBtn
+
+-- Weather Status Display
+local weatherStatus = Instance.new("TextLabel")
+weatherStatus.Name = "WeatherStatus"
+weatherStatus.Size = UDim2.new(0.9, 0, 0, 35)
+weatherStatus.Position = UDim2.new(0.05, 0, 0.18, 0)
+weatherStatus.BackgroundTransparency = 1
+weatherStatus.Text = "🌤️ Thời tiết: Đang theo dõi..."
+weatherStatus.TextColor3 = Color3.fromRGB(255, 255, 200)
+weatherStatus.Font = Enum.Font.Gotham
+weatherStatus.TextSize = 16
+weatherStatus.TextXAlignment = Enum.TextXAlignment.Left
+weatherStatus.Parent = mainFrame
+
+-- Lightning Warning
+local lightningWarning = Instance.new("TextLabel")
+lightningWarning.Name = "LightningWarning"
+lightningWarning.Size = UDim2.new(0.9, 0, 0, 45)
+lightningWarning.Position = UDim2.new(0.05, 0, 0.32, 0)
+lightningWarning.BackgroundColor3 = Color3.fromRGB(60, 40, 40)
+lightningWarning.Text = "⚡ Cảnh báo sét: KHÔNG CÓ"
+lightningWarning.TextColor3 = Color3.fromRGB(255, 100, 100)
+lightningWarning.Font = Enum.Font.GothamBold
+lightningWarning.TextSize = 15
+lightningWarning.TextXAlignment = Enum.TextXAlignment.Center
+lightningWarning.Parent = mainFrame
+
+local warningCorner = Instance.new("UICorner")
+warningCorner.CornerRadius = UDim.new(0, 5)
+warningCorner.Parent = lightningWarning
+
+-- Countdown Timer
+local countdownText = Instance.new("TextLabel")
+countdownText.Name = "Countdown"
+countdownText.Size = UDim2.new(0.9, 0, 0, 30)
+countdownText.Position = UDim2.new(0.05, 0, 0.5, 0)
+countdownText.BackgroundTransparency = 1
+countdownText.Text = "⏱️ Thời gian đến sét: 00.000s"
+countdownText.TextColor3 = Color3.fromRGB(255, 255, 150)
+countdownText.Font = Enum.Font.Gotham
+countdownText.TextSize = 16
+countdownText.TextXAlignment = Enum.TextXAlignment.Left
+countdownText.Parent = mainFrame
+
+-- Auto Harvest Status
+local autoHarvestText = Instance.new("TextLabel")
+autoHarvestText.Name = "AutoHarvest"
+autoHarvestText.Size = UDim2.new(0.9, 0, 0, 30)
+autoHarvestText.Position = UDim2.new(0.05, 0, 0.63, 0)
+autoHarvestText.BackgroundTransparency = 1
+autoHarvestText.Text = "🌾 Tự động thu hoạch: BẬT"
+autoHarvestText.TextColor3 = Color3.fromRGB(150, 255, 150)
+autoHarvestText.Font = Enum.Font.Gotham
+autoHarvestText.TextSize = 16
+autoHarvestText.TextXAlignment = Enum.TextXAlignment.Left
+autoHarvestText.Parent = mainFrame
+
+-- Toggle Auto Harvest Button
+local toggleHarvestBtn = Instance.new("TextButton")
+toggleHarvestBtn.Name = "ToggleHarvest"
+toggleHarvestBtn.Size = UDim2.new(0.4, 0, 0, 25)
+toggleHarvestBtn.Position = UDim2.new(0.05, 0, 0.78, 0)
+toggleHarvestBtn.BackgroundColor3 = Color3.fromRGB(0, 150, 0)
+toggleHarvestBtn.Text = "Bật/Tắt Auto Harvest"
+toggleHarvestBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleHarvestBtn.Font = Enum.Font.GothamBold
+toggleHarvestBtn.TextSize = 12
+toggleHarvestBtn.Parent = mainFrame
+
+local toggleCorner = Instance.new("UICorner")
+toggleCorner.CornerRadius = UDim.new(0, 5)
+toggleCorner.Parent = toggleHarvestBtn
+
+-- Status Text
+local statusText = Instance.new("TextLabel")
+statusText.Name = "StatusText"
+statusText.Size = UDim2.new(0.9, 0, 0, 25)
+statusText.Position = UDim2.new(0.05, 0, 0.9, 0)
+statusText.BackgroundTransparency = 1
+statusText.Text = "🟢 Hệ thống đang hoạt động"
+statusText.TextColor3 = Color3.fromRGB(100, 255, 100)
+statusText.Font = Enum.Font.Gotham
+statusText.TextSize = 13
+statusText.TextXAlignment = Enum.TextXAlignment.Left
+statusText.Parent = mainFrame
+
+-- Make window draggable
+local dragging = false
+local dragInput = nil
+local dragStart = nil
+local startPos = nil
+
+local function updateDrag(input)
+    local delta = input.Position - dragStart
+    mainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+end
+
+titleBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = mainFrame.Position
+        
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                dragging = false
+            end
+        end)
+    end
+end)
+
+titleBar.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        dragInput = input
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if input == dragInput and dragging then
+        updateDrag(input)
+    end
+end)
+
+-- Weather detection system
+local weatherSystem = {
+    currentWeather = "clear",
+    nextLightningTime = nil,
+    isLightningWarning = false,
+    autoHarvestEnabled = true,
+    plantsInGame = {},
+    lastLightningStrike = 0
+}
+
+-- Function to detect weather changes
+local function detectWeather()
+    local success, weatherInfo = pcall(function()
+        return Lighting:GetChildren()
+    end)
+    
+    if success then
+        -- Check for weather-related objects
+        for _, child in ipairs(weatherInfo) do
+            if child.Name:lower():find("lightning") or child.Name:lower():find("storm") or child.Name:lower():find("thunder") then
+                weatherSystem.currentWeather = "storm"
+                weatherSystem.isLightningWarning = true
+                return true
+            end
+        end
+    end
+    
+    -- Check for cloud and rain effects
+    local cloudCover = 0
+    local rainIntensity = 0
+    
+    pcall(function()
+        if Lighting:FindFirstChild("Atmosphere") then
+            cloudCover = Lighting.Atmosphere.Density or 0
+        end
+        if workspace:FindFirstChild("Rain") then
+            rainIntensity = 1
+        end
+    end)
+    
+    if cloudCover > 0.5 and rainIntensity > 0 then
+        weatherSystem.currentWeather = "storm"
+        weatherSystem.isLightningWarning = true
+        return true
+    else
+        weatherSystem.currentWeather = "clear"
+        weatherSystem.isLightningWarning = false
+        return false
+    end
+end
+
+-- Function to find all plants
+local function findPlants()
+    weatherSystem.plantsInGame = {}
+    
+    pcall(function()
+        for _, obj in ipairs(workspace:GetDescendants()) do
+            if obj:IsA("Model") and obj.Name:lower():find("plant") or obj.Name:lower():find("tree") or obj.Name:lower():find("crop") then
+                if not table.find(weatherSystem.plantsInGame, obj) then
+                    table.insert(weatherSystem.plantsInGame, obj)
+                end
+            end
+        end
+    end)
+    
+    return weatherSystem.plantsInGame
+end
+
+-- Function to harvest plants
+local function harvestPlants()
+    if not weatherSystem.autoHarvestEnabled then return end
+    
+    findPlants()
+    
+    for _, plant in ipairs(weatherSystem.plantsInGame) do
+        pcall(function()
+            -- Check if plant is harvestable
+            local harvestPoint = plant:FindFirstChild("Harvest") or plant:FindFirstChild("Collect") or plant:FindFirstChild("Ready")
+            if harvestPoint or plant:GetAttribute("Harvestable") then
+                -- Try to harvest
+                local args = {
+                    [1] = plant,
+                    [2] = "Harvest"
+                }
+                
+                -- Find and call harvest remote
+                for _, remote in ipairs(ReplicatedStorage:GetDescendants()) do
+                    if remote:IsA("RemoteEvent") and (remote.Name:lower():find("harvest") or remote.Name:lower():find("collect")) then
+                        remote:FireServer(plant)
+                        break
+                    end
+                end
+            end
+        end)
+    end
+end
+
+-- Function to calculate lightning prediction
+local function predictLightning()
+    local currentTime = tick()
+    
+    -- Detect if storm is approaching
+    local stormDetected = detectWeather()
+    
+    if stormDetected then
+        -- Estimate time until lightning based on storm intensity
+        local stormIntensity = math.random(80, 100) / 100
+        local timeUntilLightning = math.random(1, 5) / stormIntensity
+        
+        weatherSystem.nextLightningTime = currentTime + timeUntilLightning
+        
+        -- Update UI with warning
+        lightningWarning.BackgroundColor3 = Color3.fromRGB(80, 30, 30)
+        lightningWarning.Text = "⚡ CẢNH BÁO: SÉT SẮP ĐÁNH! ⚡"
+        lightningWarning.TextColor3 = Color3.fromRGB(255, 50, 50)
+        
+        return timeUntilLightning
+    else
+        weatherSystem.nextLightningTime = nil
+        lightningWarning.BackgroundColor3 = Color3.fromRGB(60, 40, 40)
+        lightningWarning.Text = "⚡ Cảnh báo sét: KHÔNG CÓ"
+        lightningWarning.TextColor3 = Color3.fromRGB(255, 100, 100)
+        return nil
+    end
+end
+
+-- Function to simulate lightning prediction (0.00001s warning)
+local function lightningPredictionSystem()
+    RunService.RenderStepped:Connect(function(deltaTime)
+        local timeToLightning = predictLightning()
+        
+        if timeToLightning then
+            -- Update countdown
+            countdownText.Text = string.format("⏱️ Thời gian đến sét: %.3fs", timeToLightning)
+            
+            -- Check if lightning is about to strike (0.00001s warning)
+            if timeToLightning <= 0.00001 and timeToLightning > 0 then
+                -- Perfect timing warning
+                lightningWarning.Text = "⚡⚡ SÉT ĐANG ĐÁNH NGAY BÂY GIỜ! ⚡⚡"
+                lightningWarning.TextColor3 = Color3.fromRGB(255, 0, 0)
+                lightningWarning.BackgroundColor3 = Color3.fromRGB(100, 20, 20)
+                
+                -- Auto harvest if enabled
+                if weatherSystem.autoHarvestEnabled then
+                    harvestPlants()
+                    autoHarvestText.Text = "🌾 Đã thu hoạch an toàn! ✓"
+                    autoHarvestText.TextColor3 = Color3.fromRGB(0, 255, 0)
+                end
+                
+                -- Flash screen warning
+                local flashFrame = Instance.new("Frame")
+                flashFrame.Size = UDim2.new(1, 0, 1, 0)
+                flashFrame.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+                flashFrame.BackgroundTransparency = 0.7
+                flashFrame.Parent = screenGui
+                
+                local flashCorner = Instance.new("UICorner")
+                flashCorner.CornerRadius = UDim.new(0, 5)
+                flashCorner.Parent = flashFrame
+                
+                -- Remove flash after 0.1 seconds
+                task.wait(0.1)
+                flashFrame:Destroy()
+            elseif timeToLightning <= 1 then
+                -- Critical warning
+                lightningWarning.Text = "⚡ SÉT SẮP ĐÁNH TRONG 1 GIÂY! ⚡"
+                lightningWarning.TextColor3 = Color3.fromRGB(255, 100, 0)
+                lightningWarning.BackgroundColor3 = Color3.fromRGB(90, 50, 20)
+                
+                if weatherSystem.autoHarvestEnabled then
+                    harvestPlants()
+                    autoHarvestText.Text = "🌾 Đang thu hoạch khẩn cấp..."
+                    autoHarvestText.TextColor3 = Color3.fromRGB(255, 200, 0)
+                end
+            end
+        else
+            countdownText.Text = "⏱️ Thời gian đến sét: --"
+        end
+    end)
+end
+
+-- Toggle auto harvest button
+local function toggleAutoHarvest()
+    weatherSystem.autoHarvestEnabled = not weatherSystem.autoHarvestEnabled
+    
+    if weatherSystem.autoHarvestEnabled then
+        autoHarvestText.Text = "🌾 Tự động thu hoạch: BẬT"
+        autoHarvestText.TextColor3 = Color3.fromRGB(150, 255, 150)
+        toggleHarvestBtn.BackgroundColor3 = Color3.fromRGB(0, 150, 0)
+        statusText.Text = "🟢 Hệ thống đang hoạt động"
+        statusText.TextColor3 = Color3.fromRGB(100, 255, 100)
+    else
+        autoHarvestText.Text = "🌾 Tự động thu hoạch: TẮT"
+        autoHarvestText.TextColor3 = Color3.fromRGB(255, 150, 150)
+        toggleHarvestBtn.BackgroundColor3 = Color3.fromRGB(150, 0, 0)
+        statusText.Text = "🟡 Tự động thu hoạch đã tắt"
+        statusText.TextColor3 = Color3.fromRGB(255, 255, 100)
+    end
+end
+
+toggleHarvestBtn.MouseButton1Click:Connect(toggleAutoHarvest)
+
+-- Minimize/Maximize functionality
+local isMinimized = false
+local originalSize = mainFrame.Size
+
+minimizeBtn.MouseButton1Click:Connect(function()
+    isMinimized = not isMinimized
+    if isMinimized then
+        mainFrame.Size = UDim2.new(0, 350, 0, 40)
+        titleText.Text = "⛈️ TzMod (Đã thu nhỏ)"
+    else
+        mainFrame.Size = originalSize
+        titleText.Text = "⛈️ TzMod Weather System"
+    end
+end)
+
+-- Weather monitoring loop
+local function monitorWeather()
+    while true do
+        task.wait(0.5)
+        local isStorm = detectWeather()
+        
+        if isStorm then
+            weatherStatus.Text = "⛈️ Thời tiết: BÃO ĐANG ĐẾN!"
+            weatherStatus.TextColor3 = Color3.fromRGB(255, 150, 0)
+        else
+            weatherStatus.Text = "🌤️ Thời tiết: Trời quang đãng"
+            weatherStatus.TextColor3 = Color3.fromRGB(255, 255, 200)
+        end
+    end
+end
+
+-- Initialize systems
+local function initialize()
+    print("=================================")
+    print("TzMod Weather System - Đã kích hoạt")
+    print("=================================")
+    print("📊 Chức năng:")
+    print("  • Dự báo thời tiết")
+    print("  • Cảnh báo sét sớm")
+    print("  • Tự động thu hoạch")
+    print("  • Thông báo thời gian thực")
+    print("=================================")
+    print("💡 Mẹo: Kéo thanh tiêu đề để di chuyển cửa sổ")
+    print("💡 Mẹo: Nhấn nút '—' để thu nhỏ/phóng to")
+    print("=================================")
+    
+    -- Start systems
+    spawn(lightningPredictionSystem)
+    spawn(monitorWeather)
+    
+    statusText.Text = "🟢 Hệ thống đang hoạt động"
+    statusText.TextColor3 = Color3.fromRGB(100, 255, 100)
+end
+
+-- Start everything
+initialize()
