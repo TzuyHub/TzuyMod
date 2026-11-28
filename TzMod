@@ -1,4 +1,4 @@
---// DarkwenHop | Anti-Kick + Server Hop + Config Storage | PC & Mobile | Delta X
+--// DarkwenHop v2 | Anti-Kick bền + Auto Rejoin + Multi-Hop | PC & Mobile | Delta X
 
 --==================== COMPATIBILITY LAYER ====================
 local cloneref = cloneref or function(obj) return obj end
@@ -6,6 +6,7 @@ local Players = cloneref(game:GetService("Players"))
 local TeleportService = cloneref(game:GetService("TeleportService"))
 local HttpService = cloneref(game:GetService("HttpService"))
 local UserInputService = cloneref(game:GetService("UserInputService"))
+local GuiService = cloneref(game:GetService("GuiService"))
 local CoreGui = cloneref(game:GetService("CoreGui"))
 
 local LocalPlayer = Players.LocalPlayer
@@ -13,8 +14,8 @@ local env = (getgenv and getgenv()) or _G
 local req = request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
 local queueFn = queue_on_teleport or (syn and syn.queue_on_teleport)
 local canFS = writefile ~= nil and readfile ~= nil and isfile ~= nil
-local canHook = hookmetamethod ~= nil and getnamecallmethod ~= nil and checkcaller ~= nil
-local canHookFn = hookfunction ~= nil and newcclosure ~= nil
+local canHookMeta = hookmetamethod ~= nil and getnamecallmethod ~= nil and checkcaller ~= nil and newcclosure ~= nil
+local canHookFn = hookfunction ~= nil and newcclosure ~= nil and checkcaller ~= nil
 
 --==================== CLEANUP PATTERN ====================
 local connections = {}
@@ -29,7 +30,6 @@ end
 
 local function cleanup()
 	alive = false
-	env.DarkwenHopActive = false
 	for _, conn in ipairs(connections) do
 		if conn and conn.Connected then
 			pcall(function() conn:Disconnect() end)
@@ -54,20 +54,22 @@ if env.DarkwenCleanup then
 	pcall(env.DarkwenCleanup)
 end
 env.DarkwenCleanup = cleanup
-env.DarkwenHopActive = true
 
 --==================== CONFIG & STORAGE ====================
 local SAVE_DIR = "DarkwenHop"
 local SAVE_FILE = SAVE_DIR .. "/config.json"
 local BOOT_FILE = SAVE_DIR .. "/main.lua"
 local MAX_VISITED = 200
+local MAX_RECOVER = 30
 
 local function defaultConfig()
 	return {
 		AntiKick = true,
+		AutoRejoin = true,
 		AutoHop = false,
 		MinPlayers = 0,
 		HopMinutes = 5,
+		BlockedKicks = 0,
 		Visited = {},
 	}
 end
@@ -85,6 +87,9 @@ local function loadConfig()
 				config[k] = data[k]
 			end
 		end
+		if typeof(config.Visited) ~= "table" then
+			config.Visited = {}
+		end
 	end)
 end
 
@@ -97,39 +102,38 @@ local function saveConfig()
 end
 
 loadConfig()
+env.DarkwenAKOn = config.AntiKick
 
---==================== ANTI-KICK ====================
+--==================== ANTI-KICK (BỀN QUA NHIỀU LẦN HOP) ====================
+local function blockKick(self: any): boolean
+	if env.DarkwenAKOn ~= true or not LocalPlayer or self ~= LocalPlayer then
+		return false
+	end
+	config.BlockedKicks = (config.BlockedKicks or 0) + 1
+	return true
+end
+
 local function installAntiKick()
-	if env.DarkwenAntiKickInstalled then return end
-	env.DarkwenAntiKickInstalled = true
+	if env.DarkwenAKHooked then return end
+	env.DarkwenAKHooked = true
 
-	if canHook then
+	if canHookMeta then
 		pcall(function()
 			local oldNamecall
-			oldNamecall = hookmetamethod(game, "__namecall", newcclosure and newcclosure(function(self, ...)
-				local method = getnamecallmethod()
-				if env.DarkwenHopActive and config.AntiKick and not checkcaller()
-					and self == LocalPlayer and method == "Kick" then
+			oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+				if not checkcaller() and getnamecallmethod() == "Kick" and blockKick(self) then
 					return nil
 				end
 				return oldNamecall(self, ...)
-			end) or function(self, ...)
-				local method = getnamecallmethod()
-				if env.DarkwenHopActive and config.AntiKick and not checkcaller()
-					and self == LocalPlayer and method == "Kick" then
-					return nil
-				end
-				return oldNamecall(self, ...)
-			end)
+			end))
 		end)
 	end
 
-	if canHookFn then
+	if canHookFn and LocalPlayer then
 		pcall(function()
-			local kickFn = LocalPlayer.Kick
 			local oldKick
-			oldKick = hookfunction(kickFn, newcclosure(function(self, ...)
-				if env.DarkwenHopActive and config.AntiKick and not checkcaller() and self == LocalPlayer then
+			oldKick = hookfunction(LocalPlayer.Kick, newcclosure(function(self, ...)
+				if not checkcaller() and blockKick(self) then
 					return nil
 				end
 				return oldKick(self, ...)
@@ -142,13 +146,30 @@ installAntiKick()
 
 --==================== SERVER HOP ====================
 local hopping = false
+local hopStartedAt = 0
 local statusLabel
+local recoverCount = 0
+local lastRecover = 0
+local retryCount = 0
 
 local function setStatus(text: string)
 	if statusLabel then
 		statusLabel.Text = text
 	end
 end
+
+local function markVisited(id: string)
+	if typeof(id) ~= "string" or id == "" then return end
+	if not table.find(config.Visited, id) then
+		table.insert(config.Visited, id)
+	end
+	while #config.Visited > MAX_VISITED do
+		table.remove(config.Visited, 1)
+	end
+	saveConfig()
+end
+
+markVisited(game.JobId)
 
 local function fetchServers(cursor: string?)
 	if not req then return nil end
@@ -170,7 +191,7 @@ end
 
 local function findServer(): string?
 	local cursor = nil
-	for _ = 1, 6 do
+	for _ = 1, 8 do
 		local data = fetchServers(cursor)
 		if not data or not data.data then return nil end
 		for _, s in ipairs(data.data) do
@@ -187,27 +208,49 @@ local function findServer(): string?
 	return nil
 end
 
-local function queueBoot()
-	if not queueFn or not config.AutoHop then return end
-	pcall(queueFn, [==[
-		task.wait(2)
-		if isfile and readfile and isfile("DarkwenHop/main.lua") then
-			loadstring(readfile("DarkwenHop/main.lua"))()
+local function buildBootstrap(): string
+	return [==[
+		if not game:IsLoaded() then game.Loaded:Wait() end
+		task.wait(1.5)
+		local g = (getgenv and getgenv()) or _G
+		local HttpService = game:GetService("HttpService")
+		local enabled = true
+		if isfile and readfile and isfile("DarkwenHop/config.json") then
+			local ok, cfg = pcall(function()
+				return HttpService:JSONDecode(readfile("DarkwenHop/config.json"))
+			end)
+			if ok and typeof(cfg) == "table" and cfg.AntiKick == false then
+				enabled = false
+			end
 		end
-	]==])
+		g.DarkwenAKOn = enabled
+		if not g.DarkwenAKHooked and hookmetamethod and getnamecallmethod and checkcaller and newcclosure then
+			g.DarkwenAKHooked = true
+			local lp = game:GetService("Players").LocalPlayer
+			local oldNamecall
+			oldNamecall = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+				if not checkcaller() and g.DarkwenAKOn and self == lp and getnamecallmethod() == "Kick" then
+					return nil
+				end
+				return oldNamecall(self, ...)
+			end))
+		end
+		if isfile and readfile and isfile("DarkwenHop/main.lua") then
+			local fn = loadstring(readfile("DarkwenHop/main.lua"))
+			if fn then task.spawn(fn) end
+		end
+	]==]
 end
 
-local function markVisited(id: string)
-	table.insert(config.Visited, id)
-	while #config.Visited > MAX_VISITED do
-		table.remove(config.Visited, 1)
-	end
-	saveConfig()
+local function queueBoot()
+	if not queueFn then return end
+	pcall(queueFn, buildBootstrap())
 end
 
 local function hop()
 	if hopping or not alive then return end
 	hopping = true
+	hopStartedAt = os.clock()
 	setStatus("Đang tìm server...")
 
 	local jobId = findServer()
@@ -233,18 +276,38 @@ end
 trackConn(TeleportService.TeleportInitFailed:Connect(function(_, result, msg)
 	hopping = false
 	setStatus("Teleport lỗi: " .. tostring(msg or result))
-	if config.AutoHop then
+	retryCount += 1
+	if (config.AutoHop or config.AutoRejoin) and retryCount <= 5 then
 		task.delay(3, function()
 			if alive then hop() end
 		end)
 	end
 end))
 
+trackConn(GuiService.ErrorMessageChanged:Connect(function(msg)
+	if not msg or msg == "" or not config.AutoRejoin or not alive then return end
+	if hopping or recoverCount >= MAX_RECOVER then return end
+	local now = os.clock()
+	if now - lastRecover < 15 then return end
+	lastRecover = now
+	recoverCount += 1
+	config.BlockedKicks = config.BlockedKicks
+	setStatus("Bị ngắt kết nối, đang tự hop lại...")
+	task.delay(3, function()
+		if alive then hop() end
+	end)
+end))
+
 local joinedAt = os.clock()
 task.spawn(function()
 	while alive do
 		task.wait(5)
+		if hopping and os.clock() - hopStartedAt > 40 then
+			hopping = false
+			setStatus("Hết thời gian chờ, thử lại")
+		end
 		if config.AutoHop and not hopping and os.clock() - joinedAt >= config.HopMinutes * 60 then
+			joinedAt = os.clock()
 			hop()
 		end
 	end
@@ -306,7 +369,6 @@ local function makeDraggable(handle: GuiObject, target: GuiObject)
 	end))
 end
 
--- Floating toggle (Mobile-friendly)
 local floatBtn = Instance.new("TextButton")
 floatBtn.Name = "FloatToggle"
 floatBtn.Size = UDim2.fromOffset(52, 52)
@@ -321,7 +383,6 @@ floatBtn.Parent = screen
 corner(floatBtn, 26)
 stroke(floatBtn)
 
--- Main window (anchor-aware, scaled)
 local main = Instance.new("Frame")
 main.Name = "Main"
 main.AnchorPoint = Vector2.new(0.5, 0.5)
@@ -338,8 +399,8 @@ aspect.AspectRatio = 0.85
 aspect.Parent = main
 
 local sizeLimit = Instance.new("UISizeConstraint")
-sizeLimit.MinSize = Vector2.new(260, 320)
-sizeLimit.MaxSize = Vector2.new(360, 440)
+sizeLimit.MinSize = Vector2.new(260, 340)
+sizeLimit.MaxSize = Vector2.new(360, 460)
 sizeLimit.Parent = main
 
 local title = Instance.new("Frame")
@@ -352,7 +413,7 @@ local titleText = Instance.new("TextLabel")
 titleText.Size = UDim2.new(1, -50, 1, 0)
 titleText.Position = UDim2.fromOffset(12, 0)
 titleText.BackgroundTransparency = 1
-titleText.Text = "DarkwenHop"
+titleText.Text = "DarkwenHop v2"
 titleText.TextColor3 = Color3.fromRGB(235, 235, 240)
 titleText.Font = Enum.Font.GothamBold
 titleText.TextSize = 16
@@ -405,7 +466,7 @@ local function makeRow(order: number): Frame
 	return f
 end
 
-local function makeButton(text: string, order: number, callback: () -> ())
+local function makeButton(text: string, order: number, callback: () -> ()): TextButton
 	local row = makeRow(order)
 	local btn = Instance.new("TextButton")
 	btn.Size = UDim2.new(1, 0, 1, 0)
@@ -419,7 +480,7 @@ local function makeButton(text: string, order: number, callback: () -> ())
 	return btn
 end
 
-local function makeToggle(label: string, key: string, order: number)
+local function makeToggle(label: string, key: string, order: number, onChange: ((boolean) -> ())?)
 	local btn
 	local function refresh()
 		btn.Text = label .. ": " .. (config[key] and "[ON]" or "[OFF]")
@@ -427,6 +488,7 @@ local function makeToggle(label: string, key: string, order: number)
 	btn = makeButton("", order, function()
 		config[key] = not config[key]
 		refresh()
+		if onChange then onChange(config[key]) end
 		saveConfig()
 	end)
 	refresh()
@@ -467,29 +529,33 @@ local function makeInput(label: string, key: string, order: number)
 	end))
 end
 
-makeToggle("Anti-Kick", "AntiKick", 1)
-makeToggle("Auto Hop", "AutoHop", 2)
-makeInput("Min người chơi", "MinPlayers", 3)
-makeInput("Hop sau (phút)", "HopMinutes", 4)
-makeButton("Hop ngay", 5, function() hop() end)
-makeButton("Lưu cấu hình", 6, function()
+makeToggle("Anti-Kick", "AntiKick", 1, function(v: boolean)
+	env.DarkwenAKOn = v
+end)
+makeToggle("Auto Rejoin", "AutoRejoin", 2)
+makeToggle("Auto Hop", "AutoHop", 3)
+makeInput("Min người chơi", "MinPlayers", 4)
+makeInput("Hop sau (phút)", "HopMinutes", 5)
+makeButton("Hop ngay", 6, function() hop() end)
+makeButton("Lưu cấu hình", 7, function()
 	saveConfig()
 	setStatus("Đã lưu cấu hình")
 end)
-makeButton("Xóa danh sách server đã ghé", 7, function()
+makeButton("Xóa danh sách server đã ghé", 8, function()
 	table.clear(config.Visited)
-	saveConfig()
+	markVisited(game.JobId)
 	setStatus("Đã xóa danh sách server")
 end)
-makeButton("Unload", 8, function()
+makeButton("Unload", 9, function()
 	cleanup()
+	pcall(function() screen:Destroy() end)
 end)
 
 local statusRow = Instance.new("TextLabel")
 statusRow.Size = UDim2.new(1, -16, 0, 36)
 statusRow.Position = UDim2.new(0, 8, 1, -42)
 statusRow.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
-statusRow.Text = "Sẵn sàng"
+statusRow.Text = "Sẵn sàng | Đã chặn kick: " .. tostring(config.BlockedKicks)
 statusRow.TextColor3 = Color3.fromRGB(180, 220, 180)
 statusRow.Font = Enum.Font.GothamMedium
 statusRow.TextSize = 13
