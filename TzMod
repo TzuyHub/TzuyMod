@@ -1,4 +1,4 @@
---[[ DarkwenV1 | Server Hop SIÊU SUPER PRO | Delta X | Redfinger VIP 1 ]]
+--[[ DarkwenV1 | Server Hop SIÊU SUPER PRO + Currency Monitor + Webhook | Delta X | Redfinger VIP 1 ]]
 
 local cloneref = cloneref or function(obj) return obj end
 local Players = cloneref(game:GetService("Players"))
@@ -8,6 +8,7 @@ local UserInputService = cloneref(game:GetService("UserInputService"))
 local GuiService = cloneref(game:GetService("GuiService"))
 local CoreGui = cloneref(game:GetService("CoreGui"))
 local VirtualUser = cloneref(game:GetService("VirtualUser"))
+local RunService = cloneref(game:GetService("RunService"))
 
 if not game:IsLoaded() then game.Loaded:Wait() end
 repeat task.wait() until Players.LocalPlayer
@@ -24,9 +25,7 @@ local hasClip = typeof(setclipboard) == "function"
 local hasConns = typeof(getconnections) == "function"
 local wrapC = typeof(newcclosure) == "function" and newcclosure or function(f) return f end
 
-if env.DarkwenAntiKick == nil then
-    env.DarkwenAntiKick = true
-end
+if env.DarkwenAntiKick == nil then env.DarkwenAntiKick = true end
 
 local CONFIG = {
     Folder = "DarkwenHop",
@@ -54,83 +53,42 @@ local CONFIG = {
     MaxLogs = 80,
 }
 
+local WEBHOOK_URL = "https://discord.com/api/webhooks/1569714595705262260/QnA2NnbtY_-HpbugyrXvbg7nZQ5R9a5lCzxEXudU87omLIqjZxW9CaZfyZHxTL56JSgS"
 local filePath = CONFIG.Folder .. "/" .. CONFIG.File
 
-local connections = {}
-local drawings = {}
-local instances = {}
+local connections, drawings, instances = {}, {}, {}
 local alive = true
 
 local state = {
-    running = false,
-    loopId = 0,
-    hops = 0,
-    success = 0,
-    fails = 0,
-    totalFails = 0,
-    visited = {},
-    pool = {},
-    poolAt = -math.huge,
-    status = "Idle",
-    lastError = "-",
-    pendingResult = nil,
-    pendingJob = nil,
-    pendingAt = 0,
-    logs = {},
+    running = false, loopId = 0, hops = 0, success = 0, fails = 0, totalFails = 0,
+    visited = {}, pool = {}, poolAt = -math.huge, status = "Idle", lastError = "-",
+    pendingResult = nil, pendingJob = nil, pendingAt = 0, logs = {},
 }
 
 local ui = {}
 
-local function trackConn(conn: RBXScriptConnection): RBXScriptConnection
-    table.insert(connections, conn)
-    return conn
-end
+local function trackConn(conn) table.insert(connections, conn); return conn end
 
-local function addLog(text: string)
+local function addLog(text)
     table.insert(state.logs, os.date("%H:%M:%S") .. " " .. text)
-    while #state.logs > CONFIG.MaxLogs do
-        table.remove(state.logs, 1)
-    end
+    while #state.logs > CONFIG.MaxLogs do table.remove(state.logs, 1) end
 end
 
 local function cleanup()
     alive = false
     state.running = false
     state.loopId = state.loopId + 1
-    for _, conn in ipairs(connections) do
-        if conn and conn.Connected then
-            pcall(function() conn:Disconnect() end)
-        end
-    end
-    for _, draw in ipairs(drawings) do
-        if draw and draw.Remove then
-            pcall(function() draw:Remove() end)
-        end
-    end
-    for _, inst in ipairs(instances) do
-        if inst and inst.Destroy then
-            pcall(function() inst:Destroy() end)
-        end
-    end
-    table.clear(connections)
-    table.clear(drawings)
-    table.clear(instances)
+    for _, conn in ipairs(connections) do if conn and conn.Connected then pcall(function() conn:Disconnect() end) end end
+    for _, draw in ipairs(drawings) do if draw and draw.Remove then pcall(function() draw:Remove() end) end end
+    for _, inst in ipairs(instances) do if inst and inst.Destroy then pcall(function() inst:Destroy() end) end end
+    table.clear(connections); table.clear(drawings); table.clear(instances)
 end
 
-if env.DarkwenCleanup then
-    pcall(env.DarkwenCleanup)
-end
+if env.DarkwenCleanup then pcall(env.DarkwenCleanup) end
 env.DarkwenCleanup = cleanup
 
-local function setStatus(text: string)
-    state.status = text
-end
-
-local function countVisited(): number
-    local n = 0
-    for _ in pairs(state.visited) do n += 1 end
-    return n
-end
+local function setStatus(text) state.status = text end
+local function countVisited() local n = 0; for _ in pairs(state.visited) do n += 1 end; return n end
 
 local function refreshUI()
     if ui.status then ui.status.Text = state.status end
@@ -143,30 +101,23 @@ local function refreshUI()
     if ui.anti then ui.anti.Text = env.DarkwenAntiKick and "ANTI-KICK: ON" or "ANTI-KICK: OFF" end
 end
 
-local function isVisited(id: string): boolean
+local function isVisited(id)
     local t = state.visited[id]
     return t ~= nil and os.time() - t <= CONFIG.VisitedTTL
 end
 
-local function markVisited(id: string)
-    state.visited[id] = os.time()
-end
+local function markVisited(id) state.visited[id] = os.time() end
 
 local function pruneVisited()
     local now = os.time()
     local arr = {}
     for id, t in pairs(state.visited) do
-        if now - t > CONFIG.VisitedTTL then
-            state.visited[id] = nil
-        else
-            table.insert(arr, { id = id, t = t })
-        end
+        if now - t > CONFIG.VisitedTTL then state.visited[id] = nil
+        else table.insert(arr, { id = id, t = t }) end
     end
     if #arr > CONFIG.MaxVisited then
         table.sort(arr, function(a, b) return a.t < b.t end)
-        for i = 1, #arr - CONFIG.MaxVisited do
-            state.visited[arr[i].id] = nil
-        end
+        for i = 1, #arr - CONFIG.MaxVisited do state.visited[arr[i].id] = nil end
     end
 end
 
@@ -174,29 +125,20 @@ local function saveState()
     if not hasFS then return end
     pruneVisited()
     local list = {}
-    for id, t in pairs(state.visited) do
-        table.insert(list, { id = id, t = t })
-    end
+    for id, t in pairs(state.visited) do table.insert(list, { id = id, t = t }) end
     pcall(function()
-        if not isfolder(CONFIG.Folder) then
-            makefolder(CONFIG.Folder)
-        end
+        if not isfolder(CONFIG.Folder) then makefolder(CONFIG.Folder) end
         writefile(filePath, HttpService:JSONEncode({
-            running = state.running,
-            hops = state.hops,
-            success = state.success,
-            totalFails = state.totalFails,
-            pendingJob = state.pendingJob,
-            pendingAt = state.pendingAt,
-            visited = list,
+            running = state.running, hops = state.hops, success = state.success,
+            totalFails = state.totalFails, pendingJob = state.pendingJob,
+            pendingAt = state.pendingAt, visited = list,
         }))
     end)
 end
 
-local function loadState(): (boolean, string?)
+local function loadState()
     if not hasFS then return false, nil end
-    local resume = false
-    local pending = nil
+    local resume, pending = false, nil
     pcall(function()
         if not isfile(filePath) then return end
         local data = HttpService:JSONDecode(readfile(filePath))
@@ -211,9 +153,7 @@ local function loadState(): (boolean, string?)
                 end
             end
         end
-        if type(data.pendingJob) == "string" then
-            pending = data.pendingJob
-        end
+        if type(data.pendingJob) == "string" then pending = data.pendingJob end
         resume = data.running == true
     end)
     pruneVisited()
@@ -233,13 +173,13 @@ local function dismissPrompts()
     end)
 end
 
+-- ============ ANTI-KICK ============
 if hasHookMeta then
     pcall(function()
         local oldNamecall
         oldNamecall = hookmetamethod(game, "__namecall", wrapC(function(self, ...)
             if env.DarkwenAntiKick and self == LocalPlayer and not checkcaller() and getnamecallmethod() == "Kick" then
-                addLog("Chặn Kick (namecall)")
-                return nil
+                addLog("Chặn Kick (namecall)"); return nil
             end
             return oldNamecall(self, ...)
         end))
@@ -251,8 +191,7 @@ if hasHookFn then
         local oldKick
         oldKick = hookfunction(LocalPlayer.Kick, wrapC(function(self, ...)
             if env.DarkwenAntiKick and self == LocalPlayer and not checkcaller() then
-                addLog("Chặn Kick (hookfunction)")
-                return nil
+                addLog("Chặn Kick (hookfunction)"); return nil
             end
             return oldKick(self, ...)
         end))
@@ -261,9 +200,7 @@ end
 
 if hasConns then
     pcall(function()
-        for _, c in ipairs(getconnections(LocalPlayer.Idled)) do
-            c:Disable()
-        end
+        for _, c in ipairs(getconnections(LocalPlayer.Idled)) do c:Disable() end
     end)
 end
 
@@ -287,27 +224,21 @@ trackConn(TeleportService.TeleportInitFailed:Connect(function(player, result, ms
     state.pendingResult = { result = result, msg = msg }
 end))
 
-local function fetchPool(): string
+-- ============ SERVER HOP CORE ============
+local function fetchPool()
     if not req then return "NO_REQUEST" end
-    local fresh = {}
-    local seen = {}
+    local fresh, seen = {}, {}
     local cursor = nil
     for _ = 1, CONFIG.PagesPerScan do
         local url = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=%d")
             :format(CONFIG.PlaceId, CONFIG.PageLimit)
-        if cursor then
-            url = url .. "&cursor=" .. HttpService:UrlEncode(cursor)
-        end
+        if cursor then url = url .. "&cursor=" .. HttpService:UrlEncode(cursor) end
         local okReq, res = pcall(req, { Url = url, Method = "GET", Headers = { ["Accept"] = "application/json" } })
         if not okReq or type(res) ~= "table" then return "HTTP_ERR" end
         if res.StatusCode == 429 then return "RATE" end
-        if not res.Success or type(res.Body) ~= "string" then
-            return "HTTP_" .. tostring(res.StatusCode)
-        end
+        if not res.Success or type(res.Body) ~= "string" then return "HTTP_" .. tostring(res.StatusCode) end
         local okD, data = pcall(HttpService.JSONDecode, HttpService, res.Body)
-        if not okD or type(data) ~= "table" or type(data.data) ~= "table" then
-            return "DECODE"
-        end
+        if not okD or type(data) ~= "table" or type(data.data) ~= "table" then return "DECODE" end
         for _, s in ipairs(data.data) do
             if type(s) == "table" and type(s.id) == "string" and s.id ~= game.JobId
                 and not seen[s.id] and not isVisited(s.id)
@@ -324,91 +255,76 @@ local function fetchPool(): string
     end
     if #fresh == 0 then return "EMPTY" end
     table.sort(fresh, function(a, b) return a.playing < b.playing end)
-    state.pool = fresh
-    state.poolAt = os.clock()
+    state.pool = fresh; state.poolAt = os.clock()
     addLog(("Quét xong: %d server hợp lệ"):format(#fresh))
     return "ok"
 end
 
-local function pickCandidate(): string?
+local function pickCandidate()
     while #state.pool > 0 do
         local n = math.min(CONFIG.TopPick, #state.pool)
         local idx = math.random(1, n)
         local entry = table.remove(state.pool, idx)
-        if entry and entry.id ~= game.JobId and not isVisited(entry.id) then
-            return entry.id
-        end
+        if entry and entry.id ~= game.JobId and not isVisited(entry.id) then return entry.id end
     end
     return nil
 end
 
-local function teleportTo(id: string, myId: number): string
+local function teleportTo(id, myId)
     state.pendingResult = nil
     local ok, err = pcall(function()
         TeleportService:TeleportToPlaceInstance(CONFIG.PlaceId, id, LocalPlayer)
     end)
     if not ok then
-        state.pendingJob = nil
-        saveState()
+        state.pendingJob = nil; saveState()
         local e = tostring(err)
         if string.find(e, "IsTeleporting", 1, true) then return "BUSY" end
-        state.lastError = e
-        return "CALL_ERR"
+        state.lastError = e; return "CALL_ERR"
     end
-
     local t0 = os.clock()
     while alive and state.running and state.loopId == myId do
         if state.pendingResult then
             local r = state.pendingResult
-            state.pendingResult = nil
-            state.pendingJob = nil
-            saveState()
+            state.pendingResult = nil; state.pendingJob = nil; saveState()
             local name = typeof(r.result) == "EnumItem" and r.result.Name or tostring(r.result)
             state.lastError = r.msg and (name .. ": " .. tostring(r.msg)) or name
             addLog("Teleport fail: " .. state.lastError)
             return name
         end
         if os.clock() - t0 > CONFIG.WatchdogSec then
-            state.pendingJob = nil
-            saveState()
-            addLog("Watchdog timeout")
-            return "WATCHDOG"
+            state.pendingJob = nil; saveState()
+            addLog("Watchdog timeout"); return "WATCHDOG"
         end
         task.wait(CONFIG.PollSec)
     end
     return "STOPPED"
 end
 
-local function hopIteration(myId: number): string
+local function hopIteration(myId)
     if #state.pool == 0 or os.clock() - state.poolAt > CONFIG.CacheTTL then
         setStatus("Đang quét server...")
         local r = fetchPool()
         if r ~= "ok" and #state.pool == 0 then return r end
     end
-
     local id = pickCandidate()
     if not id then
         addLog("Pool cạn -> reset visited, quét lại")
-        state.visited = {}
-        markVisited(game.JobId)
-        state.pool = {}
+        state.visited = {}; markVisited(game.JobId); state.pool = {}
         local r = fetchPool()
         if r ~= "ok" then return r end
         id = pickCandidate()
         if not id then return "EMPTY" end
     end
-
     markVisited(id)
     state.hops = state.hops + 1
-    state.pendingJob = id
-    state.pendingAt = os.time()
+    state.pendingJob = id; state.pendingAt = os.time()
     saveState()
     setStatus("Teleport -> " .. string.sub(id, 1, 8))
     refreshUI()
     return teleportTo(id, myId)
 end
 
-local function computeDelay(reason: string): number
+local function computeDelay(reason)
     if reason == "GameFull" then return 0.3 end
     if reason == "RATE" then return CONFIG.RateBackoff end
     if reason == "Flooded" then return CONFIG.FloodBackoff end
@@ -419,54 +335,38 @@ local function computeDelay(reason: string): number
     return exp + math.random() * 2
 end
 
-local function waitWithStop(sec: number, myId: number)
+local function waitWithStop(sec, myId)
     local t = os.clock()
-    while alive and state.running and state.loopId == myId and os.clock() - t < sec do
-        task.wait(0.25)
-    end
+    while alive and state.running and state.loopId == myId and os.clock() - t < sec do task.wait(0.25) end
 end
 
-local function runLoop(myId: number)
+local function runLoop(myId)
     while alive and state.running and state.loopId == myId do
         local okCall, result = pcall(hopIteration, myId)
         if not (alive and state.running and state.loopId == myId) then break end
-
-        local reason: string
-        if okCall then
-            reason = tostring(result)
+        local reason
+        if okCall then reason = tostring(result)
         else
             reason = "LUA_ERR"
             state.lastError = "Lua: " .. tostring(result)
             addLog("Lua error: " .. tostring(result))
         end
-
-        if reason == "GameFull" or reason == "ok" then
-            state.fails = 0
-        else
-            state.fails = state.fails + 1
-        end
+        if reason == "GameFull" or reason == "ok" then state.fails = 0
+        else state.fails = state.fails + 1 end
         state.totalFails = state.totalFails + 1
-        if reason ~= "GameFull" and reason ~= "LUA_ERR" then
-            state.lastError = reason
-        end
-
+        if reason ~= "GameFull" and reason ~= "LUA_ERR" then state.lastError = reason end
         dismissPrompts()
         local delay = computeDelay(reason)
         setStatus(("Lỗi: %s | Thử lại %.1fs"):format(reason, delay))
-        saveState()
-        refreshUI()
-
+        saveState(); refreshUI()
         if state.hops > 0 and state.hops % CONFIG.GcEvery == 0 and typeof(collectgarbage) == "function" then
             pcall(collectgarbage, "collect")
         end
-
         waitWithStop(delay, myId)
         dismissPrompts()
     end
-
     if alive and state.loopId == myId and not state.running then
-        setStatus("Đã dừng")
-        refreshUI()
+        setStatus("Đã dừng"); refreshUI()
     end
 end
 
@@ -475,23 +375,20 @@ local function startHop()
     state.running = true
     state.loopId = state.loopId + 1
     state.fails = 0
-    setStatus("Đang chạy")
-    addLog("START")
-    saveState()
-    refreshUI()
+    setStatus("Đang chạy"); addLog("START")
+    saveState(); refreshUI()
     task.spawn(runLoop, state.loopId)
 end
 
 local function stopHop()
     state.running = false
     state.loopId = state.loopId + 1
-    setStatus("Đã dừng")
-    addLog("STOP")
-    saveState()
-    refreshUI()
+    setStatus("Đã dừng"); addLog("STOP")
+    saveState(); refreshUI()
 end
 
-local function getGuiParent(): Instance
+-- ============ UI HELPERS ============
+local function getGuiParent()
     if typeof(gethui) == "function" then
         local ok, h = pcall(gethui)
         if ok and h then return h end
@@ -501,15 +398,12 @@ local function getGuiParent(): Instance
     return LocalPlayer:WaitForChild("PlayerGui", 10) or CoreGui
 end
 
-local function makeDraggable(handle: GuiObject, target: GuiObject)
-    local dragging = false
-    local dragStart, startPos
+local function makeDraggable(handle, target)
+    local dragging, dragStart, startPos = false, nil, nil
     trackConn(handle.InputBegan:Connect(function(input)
         local t = input.UserInputType
         if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
-            dragging = true
-            dragStart = input.Position
-            startPos = target.Position
+            dragging = true; dragStart = input.Position; startPos = target.Position
         end
     end))
     trackConn(UserInputService.InputChanged:Connect(function(input)
@@ -521,19 +415,16 @@ local function makeDraggable(handle: GuiObject, target: GuiObject)
     end))
     trackConn(UserInputService.InputEnded:Connect(function(input)
         local t = input.UserInputType
-        if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
-            dragging = false
-        end
+        if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then dragging = false end
     end))
 end
 
-local function makeCorner(parent: Instance, radius: number)
+local function makeCorner(parent, radius)
     local c = Instance.new("UICorner")
-    c.CornerRadius = UDim.new(0, radius)
-    c.Parent = parent
+    c.CornerRadius = UDim.new(0, radius); c.Parent = parent
 end
 
-local function makeButton(text: string, posY: number, parent: Frame): TextButton
+local function makeButton(text, posY, parent)
     local b = Instance.new("TextButton")
     b.Size = UDim2.fromScale(0.9, 0.12)
     b.Position = UDim2.fromScale(0.05, posY)
@@ -549,7 +440,7 @@ local function makeButton(text: string, posY: number, parent: Frame): TextButton
     return b
 end
 
-local function makeLabel(text: string, posY: number, h: number, color: Color3, parent: Frame): TextLabel
+local function makeLabel(text, posY, h, color, parent)
     local l = Instance.new("TextLabel")
     l.Size = UDim2.fromScale(0.9, h)
     l.Position = UDim2.fromScale(0.05, posY)
@@ -562,6 +453,7 @@ local function makeLabel(text: string, posY: number, h: number, color: Color3, p
     return l
 end
 
+-- ============ HOP GUI ============
 local gui = Instance.new("ScreenGui")
 gui.Name = "DarkwenHopULTRA"
 gui.ResetOnSpawn = false
@@ -581,14 +473,10 @@ main.Parent = gui
 makeCorner(main, 10)
 
 local stroke = Instance.new("UIStroke")
-stroke.Color = Color3.fromRGB(60, 60, 72)
-stroke.Thickness = 1
-stroke.Parent = main
+stroke.Color = Color3.fromRGB(60, 60, 72); stroke.Thickness = 1; stroke.Parent = main
 
 local sizeLimit = Instance.new("UISizeConstraint")
-sizeLimit.MinSize = Vector2.new(290, 280)
-sizeLimit.MaxSize = Vector2.new(420, 370)
-sizeLimit.Parent = main
+sizeLimit.MinSize = Vector2.new(290, 280); sizeLimit.MaxSize = Vector2.new(420, 370); sizeLimit.Parent = main
 
 local title = makeLabel("Darkwen Server Hop SIÊU SUPER PRO", 0.03, 0.1, Color3.fromRGB(240, 240, 245), main)
 title.Font = Enum.Font.GothamBold
@@ -612,13 +500,11 @@ trackConn(ui.anti.MouseButton1Click:Connect(function()
 end))
 
 trackConn(resetButton.MouseButton1Click:Connect(function()
-    state.visited = {}
-    state.pool = {}
+    state.visited = {}; state.pool = {}
     markVisited(game.JobId)
     saveState()
     setStatus("Đã xóa lịch sử server")
-    addLog("RESET visited")
-    refreshUI()
+    addLog("RESET visited"); refreshUI()
 end))
 
 trackConn(copyButton.MouseButton1Click:Connect(function()
@@ -644,31 +530,307 @@ toggle.Parent = gui
 makeCorner(toggle, 26)
 
 local toggleStroke = Instance.new("UIStroke")
-toggleStroke.Color = Color3.fromRGB(90, 120, 200)
-toggleStroke.Thickness = 1
-toggleStroke.Parent = toggle
+toggleStroke.Color = Color3.fromRGB(90, 120, 200); toggleStroke.Thickness = 1; toggleStroke.Parent = toggle
 
-trackConn(toggle.MouseButton1Click:Connect(function()
-    main.Visible = not main.Visible
-end))
-
+trackConn(toggle.MouseButton1Click:Connect(function() main.Visible = not main.Visible end))
 makeDraggable(toggle, toggle)
 makeDraggable(title, main)
 
 trackConn(UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
-    if input.KeyCode == Enum.KeyCode.RightShift then
-        main.Visible = not main.Visible
-    end
+    if input.KeyCode == Enum.KeyCode.RightShift then main.Visible = not main.Visible end
 end))
 
+-- ============ CURRENCY MODULE ============
+local curState = { Beli = 0, Fragments = 0, BeliObj = nil, FragObj = nil, Ready = false }
+local curListeners = { Beli = {}, Fragments = {} }
+local curHistory = {}
+local webhookQueue = { beli = nil, frag = nil }
+local curStart = os.clock()
+
+-- Cache tên tài khoản 1 lần để khỏi gọi lặp
+local accountName = LocalPlayer.Name
+local accountDisplay = LocalPlayer.DisplayName or LocalPlayer.Name
+local accountUserId = tostring(LocalPlayer.UserId)
+
+local function fmtN(n)
+    local s = tostring(math.floor(n))
+    local k
+    repeat s, k = s:gsub("^(-?%d+)(%d%d%d)", "%1,%2") until k == 0
+    return s
+end
+
+local function findValueObject(name)
+    local d = LocalPlayer:FindFirstChild("Data")
+    if d then local v = d:FindFirstChild(name); if v then return v end end
+    local ls = LocalPlayer:FindFirstChild("leaderstats")
+    if ls then local v = ls:FindFirstChild(name); if v then return v end end
+    return nil
+end
+
+local function waitValueObject(name, timeout)
+    local deadline = os.clock() + timeout
+    while alive and os.clock() < deadline do
+        local o = findValueObject(name)
+        if o then return o end
+        task.wait(0.25)
+    end
+    return nil
+end
+
+local function readObj(o)
+    if not o or not o.Parent then return nil end
+    local ok, v = pcall(function() return o.Value end)
+    if ok and type(v) == "number" then return v end
+    return nil
+end
+
+local function setCurValue(name, newVal)
+    local old = curState[name]
+    if old == newVal then return end
+    curState[name] = newVal
+    local delta = newVal - old
+    for _, fn in ipairs(curListeners[name]) do task.spawn(fn, newVal, old, delta) end
+end
+
+local function bindObject(name, obj)
+    if not obj then return end
+    if name == "Beli" then curState.BeliObj = obj else curState.FragObj = obj end
+    local v = readObj(obj)
+    if v then setCurValue(name, v) end
+    trackConn(obj:GetPropertyChangedSignal("Value"):Connect(function()
+        local nv = readObj(obj)
+        if nv then setCurValue(name, nv) end
+    end))
+end
+
+task.spawn(function()
+    bindObject("Beli", waitValueObject("Beli", 20))
+    bindObject("Fragments", waitValueObject("Fragments", 20))
+    curState.Ready = (curState.BeliObj ~= nil) or (curState.FragObj ~= nil)
+end)
+
+local pollAcc = 0
+trackConn(RunService.Heartbeat:Connect(function(dt)
+    if not alive then return end
+    pollAcc += dt
+    if pollAcc < 0.5 then return end
+    pollAcc = 0
+    if not curState.BeliObj or not curState.BeliObj.Parent then bindObject("Beli", findValueObject("Beli")) end
+    if not curState.FragObj or not curState.FragObj.Parent then bindObject("Fragments", findValueObject("Fragments")) end
+    local b = readObj(curState.BeliObj); if b then setCurValue("Beli", b) end
+    local f = readObj(curState.FragObj); if f then setCurValue("Fragments", f) end
+    local now = os.clock()
+    table.insert(curHistory, { t = now, beli = curState.Beli, frags = curState.Fragments })
+    while #curHistory > 0 and now - curHistory[1].t > 60 do table.remove(curHistory, 1) end
+end))
+
+local function getRate()
+    if #curHistory < 2 then return 0, 0 end
+    local a, b = curHistory[1], curHistory[#curHistory]
+    local e = b.t - a.t
+    if e <= 0 then return 0, 0 end
+    return (b.beli - a.beli) / e * 60, (b.frags - a.frags) / e * 60
+end
+
+-- Currency HUD
+local cGui = Instance.new("ScreenGui")
+cGui.Name = "DarkwenCurrencyHUD"
+cGui.ResetOnSpawn = false
+cGui.IgnoreGuiInset = true
+cGui.DisplayOrder = 998
+cGui.Parent = getGuiParent()
+table.insert(instances, cGui)
+
+local cMain = Instance.new("Frame")
+cMain.Name = "Main"
+cMain.AnchorPoint = Vector2.new(1, 0)
+cMain.Position = UDim2.new(0.99, 0, 0.03, 0)
+cMain.Size = UDim2.fromOffset(220, 122)
+cMain.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
+cMain.BorderSizePixel = 0
+cMain.Visible = true
+cMain.Parent = cGui
+makeCorner(cMain, 10)
+
+local cStroke = Instance.new("UIStroke")
+cStroke.Color = Color3.fromRGB(60, 60, 72); cStroke.Thickness = 1; cStroke.Parent = cMain
+
+local cHeader = Instance.new("TextLabel")
+cHeader.Size = UDim2.new(1, -12, 0, 28)
+cHeader.Position = UDim2.new(0, 8, 0, 2)
+cHeader.BackgroundTransparency = 1
+cHeader.Font = Enum.Font.GothamBold
+cHeader.TextSize = 14
+cHeader.TextColor3 = Color3.fromRGB(230, 230, 235)
+cHeader.Text = "Currency Monitor"
+cHeader.TextXAlignment = Enum.TextXAlignment.Left
+cHeader.Parent = cMain
+
+local function curRow(index, label)
+    local r = Instance.new("TextLabel")
+    r.Size = UDim2.new(1, -16, 0, 24)
+    r.Position = UDim2.new(0, 8, 0, 30 + (index - 1) * 26)
+    r.BackgroundTransparency = 1
+    r.Font = Enum.Font.Gotham
+    r.TextSize = 13
+    r.TextColor3 = Color3.fromRGB(200, 200, 210)
+    r.TextXAlignment = Enum.TextXAlignment.Left
+    r.Text = label .. ": ..."
+    r.Parent = cMain
+    return r
+end
+
+local rBeli = curRow(1, "Beli")
+local rFrag = curRow(2, "Fragments")
+local rRate = curRow(3, "Rate/min")
+
+local cToggle = Instance.new("TextButton")
+cToggle.Size = UDim2.fromOffset(52, 52)
+cToggle.Position = UDim2.fromScale(0.02, 0.52)
+cToggle.BackgroundColor3 = Color3.fromRGB(30, 30, 36)
+cToggle.BorderSizePixel = 0
+cToggle.TextScaled = true
+cToggle.Font = Enum.Font.GothamBold
+cToggle.TextColor3 = Color3.fromRGB(240, 240, 245)
+cToggle.Text = "$"
+cToggle.Parent = cGui
+makeCorner(cToggle, 26)
+
+local cTStroke = Instance.new("UIStroke")
+cTStroke.Color = Color3.fromRGB(200, 160, 60); cTStroke.Thickness = 1; cTStroke.Parent = cToggle
+
+makeDraggable(cHeader, cMain)
+makeDraggable(cToggle, cToggle)
+
+trackConn(cToggle.MouseButton1Click:Connect(function()
+    cMain.Visible = not cMain.Visible
+end))
+
+local hudAcc = 0
+trackConn(RunService.Heartbeat:Connect(function(dt)
+    if not alive or not cMain.Visible then return end
+    hudAcc += dt
+    if hudAcc < 0.25 then return end
+    hudAcc = 0
+    local br, fr = getRate()
+    rBeli.Text = "Beli: " .. fmtN(curState.Beli)
+    rFrag.Text = "Fragments: " .. fmtN(curState.Fragments)
+    rRate.Text = ("Rate/min: %s | %s"):format(fmtN(br), fmtN(fr))
+end))
+
+-- Webhook
+local canWebhook = req ~= nil
+if not canWebhook then warn("[Darkwen] Không có HTTP executor -> tắt webhook") end
+
+local function shouldSuppress()
+    if not canWebhook then return true end
+    if os.clock() - curStart < 3 then return true end
+    if state.pendingJob ~= nil then return true end
+    return false
+end
+
+local function sendWebhook(payload)
+    task.spawn(function()
+        pcall(req, {
+            Url = WEBHOOK_URL,
+            Method = "POST",
+            Headers = { ["Content-Type"] = "application/json" },
+            Body = HttpService:JSONEncode(payload),
+        })
+    end)
+end
+
+local function flushWebhook()
+    if not webhookQueue.beli and not webhookQueue.frag then return end
+    local br, fr = getRate()
+    local fields = {}
+
+    if webhookQueue.beli then
+        table.insert(fields, {
+            name = "💰 Beli",
+            value = "**" .. fmtN(webhookQueue.beli) .. "**",
+            inline = true,
+        })
+    end
+    if webhookQueue.frag then
+        table.insert(fields, {
+            name = "💎 Fragments",
+            value = "**" .. fmtN(webhookQueue.frag) .. "**",
+            inline = true,
+        })
+    end
+    table.insert(fields, {
+        name = "📊 Rate / phút",
+        value = ("Beli: %s\nFragments: %s"):format(fmtN(br), fmtN(fr)),
+        inline = false,
+    })
+    table.insert(fields, {
+        name = "👤 Tài khoản",
+        value = ("**%s** (@%s)\nID: `%s`"):format(accountDisplay, accountName, accountUserId),
+        inline = false,
+    })
+
+    local highRate = br > 1_000_000 or fr > 5000
+
+    sendWebhook({
+        username = "Darkwen Monitor — " .. accountName,
+        content = highRate and ("@here 🔥 **" .. accountName .. "** đang cày cực mạnh!") or nil,
+        embeds = {{
+            title = "Currency Update",
+            color = 0x3498DB,
+            fields = fields,
+            timestamp = DateTime.now():ToIsoDate(),
+            footer = {
+                text = ("%s • PlaceId %d • Server %s"):format(
+                    accountName, game.PlaceId, string.sub(game.JobId, 1, 8)
+                ),
+            },
+        }},
+    })
+
+    webhookQueue.beli = nil
+    webhookQueue.frag = nil
+end
+
+task.spawn(function()
+    while alive do
+        task.wait(2)
+        if alive then pcall(flushWebhook) end
+    end
+end)
+
+local function onCurChange(name, newVal, oldVal, delta)
+    if shouldSuppress() or delta == 0 then return end
+    if name == "Beli" then webhookQueue.beli = newVal
+    else webhookQueue.frag = newVal end
+end
+
+table.insert(curListeners.Beli, function(nv, ov, d) onCurChange("Beli", nv, ov, d) end)
+table.insert(curListeners.Fragments, function(nv, ov, d) onCurChange("Fragments", nv, ov, d) end)
+
+env.DarkwenCurrency = {
+    Get = function()
+        local b, f = getRate()
+        return {
+            Beli = curState.Beli, Fragments = curState.Fragments,
+            BeliPerMin = b, FragmentsPerMin = f, Ready = curState.Ready,
+        }
+    end,
+    OnBeliChanged = function(fn) table.insert(curListeners.Beli, fn) end,
+    OnFragmentsChanged = function(fn) table.insert(curListeners.Fragments, fn) end,
+    SetHudVisible = function(v) cMain.Visible = v and true or false end,
+}
+
+addLog("[Currency] Monitor + Webhook đã khởi động (acc: " .. accountName .. ")")
+
+-- ============ KEEPALIVE & RESUME ============
 task.spawn(function()
     local lastKeep = os.clock()
     while alive do
         task.wait(1)
         if not alive then break end
-        dismissPrompts()
-        refreshUI()
+        dismissPrompts(); refreshUI()
         if os.clock() - lastKeep > CONFIG.KeepAliveSec then
             lastKeep = os.clock()
             pcall(function()
@@ -699,8 +861,9 @@ refreshUI()
 
 if resume then
     task.delay(CONFIG.AutoResumeDelay, function()
-        if alive and not state.running then
-            startHop()
-        end
+        if alive and not state.running then startHop() end
     end)
 end
+
+print("[Darkwen] Hop ULTRA + Currency + Webhook đã khởi động ✅")
+print("Tài khoản: " .. accountDisplay .. " (@" .. accountName .. ") | ID: " .. accountUserId)
