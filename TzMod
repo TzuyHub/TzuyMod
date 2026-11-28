@@ -1,36 +1,69 @@
---[[ DarkwenV1 | Server Hop Anti-Kick | Delta X | Redfinger VIP 1 ]]
+--[[ DarkwenV1 | Server Hop PRO | Delta X | Redfinger VIP 1 ]]
 
 local cloneref = cloneref or function(obj) return obj end
 local Players = cloneref(game:GetService("Players"))
 local TeleportService = cloneref(game:GetService("TeleportService"))
 local HttpService = cloneref(game:GetService("HttpService"))
 local UserInputService = cloneref(game:GetService("UserInputService"))
+local GuiService = cloneref(game:GetService("GuiService"))
 local CoreGui = cloneref(game:GetService("CoreGui"))
 local VirtualUser = cloneref(game:GetService("VirtualUser"))
 
+repeat task.wait() until Players.LocalPlayer
 local LocalPlayer = Players.LocalPlayer
+
 local env = (getgenv and getgenv()) or _G
 local req = request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
-local canHook = typeof(hookmetamethod) == "function" and typeof(checkcaller) == "function" and typeof(getnamecallmethod) == "function"
-local canFile = typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function"
-local canSignal = typeof(firesignal) == "function"
+local hasFS = typeof(writefile) == "function" and typeof(readfile) == "function"
+    and typeof(isfile) == "function" and typeof(isfolder) == "function" and typeof(makefolder) == "function"
+local hasHook = typeof(hookmetamethod) == "function" and typeof(checkcaller) == "function" and typeof(getnamecallmethod) == "function"
+local hasHookFn = typeof(hookfunction) == "function" and typeof(checkcaller) == "function"
+local hasSignal = typeof(firesignal) == "function"
+local wrapC = typeof(newcclosure) == "function" and newcclosure or function(f) return f end
+
+if env.DarkwenAntiKick == nil then
+    env.DarkwenAntiKick = true
+end
 
 local CONFIG = {
-    FolderName = "DarkwenHop",
-    FileName = "state.json",
-    MaxVisited = 400,
-    TeleportTimeout = 25,
-    BaseBackoff = 3,
-    MaxBackoff = 60,
+    Folder = "DarkwenHop",
+    File = "state_pro.json",
+    MaxVisited = 1000,
+    PagesPerScan = 8,
+    PageLimit = 100,
+    ScanPause = 0.4,
+    WatchdogSec = 25,
+    BaseBackoff = 2,
+    MaxBackoff = 45,
+    RateBackoff = 45,
+    FloodBackoff = 60,
+    AutoResumeDelay = 5,
     GcEvery = 25,
-    AutoResumeDelay = 6,
+    SaveEvery = 5,
 }
 
-local filePath = CONFIG.FolderName .. "/" .. CONFIG.FileName
+local filePath = CONFIG.Folder .. "/" .. CONFIG.File
 
 local connections = {}
 local drawings = {}
 local instances = {}
+local alive = true
+
+local state = {
+    running = false,
+    loopId = 0,
+    hops = 0,
+    fails = 0,
+    totalFails = 0,
+    visited = {},
+    visitedOrder = {},
+    pool = {},
+    status = "Idle",
+    lastError = "-",
+    pendingResult = nil,
+}
+
+local ui = {}
 
 local function trackConn(conn: RBXScriptConnection): RBXScriptConnection
     table.insert(connections, conn)
@@ -38,6 +71,9 @@ local function trackConn(conn: RBXScriptConnection): RBXScriptConnection
 end
 
 local function cleanup()
+    alive = false
+    state.running = false
+    state.loopId = state.loopId + 1
     for _, conn in ipairs(connections) do
         if conn and conn.Connected then
             pcall(function() conn:Disconnect() end)
@@ -63,60 +99,18 @@ if env.DarkwenCleanup then
 end
 env.DarkwenCleanup = cleanup
 
-if env.DarkwenHopAntiKick == nil then
-    env.DarkwenHopAntiKick = true
-end
-
-local state = {
-    running = false,
-    hops = 0,
-    fails = 0,
-    visited = {},
-    visitedOrder = {},
-    failedFlag = false,
-    lastError = nil,
-    status = "Idle",
-}
-
-local statusLabel, hopLabel, startButton, antiKickButton
-
 local function setStatus(text: string)
     state.status = text
-    if statusLabel then statusLabel.Text = text end
-    if hopLabel then hopLabel.Text = "Hops: " .. tostring(state.hops) end
 end
 
-local function saveState()
-    if not canFile then return end
-    pcall(function()
-        if typeof(makefolder) == "function" and typeof(isfolder) == "function" and not isfolder(CONFIG.FolderName) then
-            makefolder(CONFIG.FolderName)
-        end
-        writefile(filePath, HttpService:JSONEncode({
-            hops = state.hops,
-            visited = state.visitedOrder,
-            running = state.running,
-        }))
-    end)
-end
-
-local function loadState(): boolean
-    if not canFile then return false end
-    local resume = false
-    pcall(function()
-        if isfile(filePath) then
-            local data = HttpService:JSONDecode(readfile(filePath))
-            state.hops = tonumber(data.hops) or 0
-            for _, id in ipairs(data.visited or {}) do
-                if type(id) == "string" then
-                    state.visited[id] = true
-                    table.insert(state.visitedOrder, id)
-                end
-            end
-            resume = data.running == true
-        end
-    end)
-    return resume
+local function refreshUI()
+    if ui.status then ui.status.Text = state.status end
+    if ui.hops then
+        ui.hops.Text = ("Hops: %d | Fails: %d | Pool: %d"):format(state.hops, state.totalFails, #state.pool)
+    end
+    if ui.last then ui.last.Text = "Last: " .. tostring(state.lastError) end
+    if ui.start then ui.start.Text = state.running and "STOP" or "START" end
+    if ui.anti then ui.anti.Text = env.DarkwenAntiKick and "ANTI-KICK: ON" or "ANTI-KICK: OFF" end
 end
 
 local function markVisited(id: string)
@@ -125,27 +119,89 @@ local function markVisited(id: string)
     table.insert(state.visitedOrder, id)
     while #state.visitedOrder > CONFIG.MaxVisited do
         local old = table.remove(state.visitedOrder, 1)
-        state.visited[old] = nil
+        if old then state.visited[old] = nil end
     end
 end
 
-if canHook then
-    local oldNamecall
-    oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
-        if env.DarkwenHopAntiKick and not checkcaller() and self == LocalPlayer then
-            if getnamecallmethod() == "Kick" then
-                return nil
+local function saveState()
+    if not hasFS then return end
+    pcall(function()
+        if not isfolder(CONFIG.Folder) then
+            makefolder(CONFIG.Folder)
+        end
+        writefile(filePath, HttpService:JSONEncode({
+            running = state.running,
+            hops = state.hops,
+            totalFails = state.totalFails,
+            visited = state.visitedOrder,
+        }))
+    end)
+end
+
+local function loadState(): boolean
+    if not hasFS then return false end
+    local resume = false
+    pcall(function()
+        if not isfile(filePath) then return end
+        local data = HttpService:JSONDecode(readfile(filePath))
+        if type(data) ~= "table" then return end
+        state.hops = math.floor(tonumber(data.hops) or 0)
+        state.totalFails = math.floor(tonumber(data.totalFails) or 0)
+        if type(data.visited) == "table" then
+            for _, id in ipairs(data.visited) do
+                if type(id) == "string" then markVisited(id) end
             end
         end
-        return oldNamecall(self, ...)
+        resume = data.running == true
+    end)
+    return resume
+end
+
+local function dismissPrompts()
+    if not hasSignal then return end
+    pcall(function()
+        local root = CoreGui:FindFirstChild("RobloxPromptGui")
+        if not root then return end
+        for _, obj in ipairs(root:GetDescendants()) do
+            if obj:IsA("TextButton") and (obj.Text == "OK" or obj.Text == "Close") then
+                firesignal(obj.MouseButton1Click)
+            end
+        end
+    end)
+end
+
+if hasHook then
+    pcall(function()
+        local oldNamecall
+        oldNamecall = hookmetamethod(game, "__namecall", wrapC(function(self, ...)
+            if env.DarkwenAntiKick and self == LocalPlayer and not checkcaller() and getnamecallmethod() == "Kick" then
+                return nil
+            end
+            return oldNamecall(self, ...)
+        end))
+    end)
+end
+
+if hasHookFn then
+    pcall(function()
+        local oldKick
+        oldKick = hookfunction(LocalPlayer.Kick, wrapC(function(self, ...)
+            if env.DarkwenAntiKick and self == LocalPlayer and not checkcaller() then
+                return nil
+            end
+            return oldKick(self, ...)
+        end))
     end)
 end
 
 if typeof(getconnections) == "function" then
-    for _, c in ipairs(getconnections(LocalPlayer.Idled)) do
-        pcall(function() c:Disable() end)
-    end
+    pcall(function()
+        for _, c in ipairs(getconnections(LocalPlayer.Idled)) do
+            c:Disable()
+        end
+    end)
 end
+
 trackConn(LocalPlayer.Idled:Connect(function()
     pcall(function()
         VirtualUser:CaptureController()
@@ -153,170 +209,221 @@ trackConn(LocalPlayer.Idled:Connect(function()
     end)
 end))
 
-trackConn(TeleportService.TeleportInitFailed:Connect(function(player, result, msg)
-    if player == LocalPlayer then
-        state.failedFlag = true
-        state.lastError = tostring(msg or result)
-    end
-end))
+pcall(function()
+    trackConn(GuiService.ErrorMessageChanged:Connect(dismissPrompts))
+end)
 
-local function dismissPrompt()
-    pcall(function()
-        local prompt = CoreGui:FindFirstChild("RobloxPromptGui")
-        if not prompt or not canSignal then return end
-        for _, b in ipairs(prompt:GetDescendants()) do
-            if b:IsA("TextButton") and (b.Text == "OK" or b.Text == "Close") then
-                firesignal(b.MouseButton1Click)
-            end
-        end
-    end)
-end
-
-local function pickServer(): (string?, string?)
-    if not req then return nil, "noreq" end
+local function fetchPool(): string
+    if not req then return "NO_REQUEST" end
     local cursor = nil
-    for _ = 1, 6 do
-        local url = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100"):format(game.PlaceId)
-        if cursor then url = url .. "&cursor=" .. cursor end
+    for _ = 1, CONFIG.PagesPerScan do
+        local url = ("https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=%d"):format(game.PlaceId, CONFIG.PageLimit)
+        if cursor then
+            url = url .. "&cursor=" .. HttpService:UrlEncode(cursor)
+        end
         local ok, res = pcall(req, { Url = url, Method = "GET", Headers = { ["Accept"] = "application/json" } })
-        if not ok or not res or not res.Success or not res.Body then
-            if res and res.StatusCode == 429 then return nil, "rate" end
-            return nil, "http"
+        if not ok or type(res) ~= "table" then return "HTTP_ERR" end
+        if res.StatusCode == 429 then return "RATE" end
+        if not res.Success or type(res.Body) ~= "string" then
+            return "HTTP_" .. tostring(res.StatusCode)
         end
-        local okD, data = pcall(function() return HttpService:JSONDecode(res.Body) end)
+        local okD, data = pcall(HttpService.JSONDecode, HttpService, res.Body)
         if not okD or type(data) ~= "table" or type(data.data) ~= "table" then
-            return nil, "decode"
+            return "DECODE"
         end
-        local pool = {}
+        local seen = {}
         for _, s in ipairs(data.data) do
-            if type(s) == "table" and s.id and s.id ~= game.JobId and not state.visited[s.id]
+            if type(s) == "table" and type(s.id) == "string"
+                and s.id ~= game.JobId and not state.visited[s.id] and not seen[s.id]
                 and type(s.playing) == "number" and type(s.maxPlayers) == "number"
-                and s.playing < s.maxPlayers and s.playing >= 1 then
-                table.insert(pool, s.id)
+                and s.playing >= 1 and s.playing < s.maxPlayers then
+                seen[s.id] = true
+                table.insert(state.pool, s.id)
             end
-        end
-        if #pool > 0 then
-            return pool[math.random(1, #pool)], nil
         end
         cursor = data.nextPageCursor
-        if not cursor then break end
-        task.wait(0.6)
+        if type(cursor) ~= "string" or cursor == "" then break end
+        task.wait(CONFIG.ScanPause)
     end
-    return nil, "empty"
+    return "ok"
 end
 
-local function hopOnce(): (boolean, string)
-    local id, reason = pickServer()
-    if not id then
-        if reason == "empty" then
-            state.visited = {}
-            state.visitedOrder = {}
+local function popCandidate(): string?
+    while #state.pool > 0 do
+        local idx = math.random(1, #state.pool)
+        local id = table.remove(state.pool, idx)
+        if id and not state.visited[id] and id ~= game.JobId then
+            return id
         end
-        return false, reason or "none"
     end
+    return nil
+end
 
-    markVisited(id)
-    state.hops = state.hops + 1
-    state.failedFlag = false
-    state.lastError = nil
-    saveState()
-    setStatus("Teleport -> " .. string.sub(id, 1, 8))
+trackConn(TeleportService.TeleportInitFailed:Connect(function(player, result, msg)
+    if player ~= LocalPlayer then return end
+    state.pendingResult = { result = result, msg = msg }
+end))
 
+local function teleportTo(id: string, myId: number): string
+    state.pendingResult = nil
     local ok, err = pcall(function()
         TeleportService:TeleportToPlaceInstance(game.PlaceId, id, LocalPlayer)
     end)
     if not ok then
-        return false, tostring(err)
+        local e = tostring(err)
+        if string.find(e, "IsTeleporting", 1, true) then return "BUSY" end
+        state.lastError = e
+        return "CALL_ERR"
     end
-
     local t0 = os.clock()
-    local resetted = false
-    while state.running and os.clock() - t0 < CONFIG.TeleportTimeout do
-        if state.failedFlag then
-            return false, state.lastError or "init failed"
+    while alive and state.running and state.loopId == myId and os.clock() - t0 < CONFIG.WatchdogSec do
+        if state.pendingResult then
+            local r = state.pendingResult.result
+            local name = typeof(r) == "EnumItem" and r.Name or tostring(r)
+            local msg = state.pendingResult.msg
+            state.lastError = msg and (name .. ": " .. tostring(msg)) or name
+            state.pendingResult = nil
+            return name
         end
-        if not resetted and os.clock() - t0 > 5 then
-            state.fails = 0
-            resetted = true
-        end
-        task.wait(0.4)
+        task.wait(0.25)
     end
-    if not state.running then
-        return false, "stopped"
+    if not (alive and state.running and state.loopId == myId) then
+        return "STOPPED"
     end
-    return false, "timeout"
+    return "WATCHDOG"
 end
 
-local function mainLoop()
-    while state.running do
-        local ok, reason = hopOnce()
-        if not state.running then break end
-        if ok then break end
-
-        state.fails = state.fails + 1
-        dismissPrompt()
-
-        local delayTime = math.min(CONFIG.BaseBackoff * (2 ^ math.min(state.fails, 5)), CONFIG.MaxBackoff)
-        if reason == "rate" then
-            delayTime = math.max(delayTime, 30)
+local function hopIteration(myId: number): string
+    if #state.pool == 0 then
+        setStatus("Đang quét server...")
+        local r = fetchPool()
+        if r ~= "ok" then return r end
+        if #state.pool == 0 then
+            state.visited = {}
+            state.visitedOrder = {}
+            r = fetchPool()
+            if r ~= "ok" then return r end
+            if #state.pool == 0 then return "EMPTY" end
         end
-        delayTime = delayTime + math.random() * 2
+    end
 
-        setStatus(("Lỗi: %s | Thử lại sau %.0fs"):format(tostring(reason), delayTime))
+    local id = popCandidate()
+    if not id then return "EMPTY" end
+
+    markVisited(id)
+    state.hops = state.hops + 1
+    saveState()
+    setStatus("Teleport -> " .. string.sub(id, 1, 8))
+    refreshUI()
+    return teleportTo(id, myId)
+end
+
+local function computeDelay(reason: string): number
+    if reason == "GameFull" then return 0.5 end
+    if reason == "RATE" then return CONFIG.RateBackoff end
+    if reason == "Flooded" then return CONFIG.FloodBackoff end
+    if reason == "IsTeleporting" or reason == "BUSY" then return 4 end
+    if reason == "Unauthorized" then return 8 end
+    local exp = math.min(CONFIG.BaseBackoff * (2 ^ math.min(state.fails, 6)), CONFIG.MaxBackoff)
+    return exp + math.random() * 2
+end
+
+local function waitWithStop(sec: number, myId: number)
+    local t = os.clock()
+    while alive and state.running and state.loopId == myId and os.clock() - t < sec do
+        task.wait(0.25)
+    end
+end
+
+local function runLoop(myId: number)
+    while alive and state.running and state.loopId == myId do
+        local okCall, result = pcall(hopIteration, myId)
+        if not (alive and state.running and state.loopId == myId) then break end
+
+        local reason: string
+        if okCall then
+            reason = tostring(result)
+        else
+            reason = "LUA_ERR"
+            state.lastError = tostring(result)
+        end
+
+        if reason == "GameFull" then
+            state.fails = 0
+        else
+            state.fails = state.fails + 1
+        end
+        state.totalFails = state.totalFails + 1
+        if reason ~= "GameFull" and reason ~= "LUA_ERR" then
+            state.lastError = reason
+        end
+
+        dismissPrompts()
+        local delay = computeDelay(reason)
+        setStatus(("Lỗi: %s | Thử lại %.0fs"):format(reason, delay))
+        saveState()
+        refreshUI()
 
         if state.hops > 0 and state.hops % CONFIG.GcEvery == 0 and typeof(collectgarbage) == "function" then
             pcall(collectgarbage, "collect")
         end
 
-        local t = os.clock()
-        while state.running and os.clock() - t < delayTime do
-            task.wait(0.5)
-        end
-        dismissPrompt()
+        waitWithStop(delay, myId)
+        dismissPrompts()
     end
-    if not state.running then
+
+    if alive and state.loopId == myId and not state.running then
         setStatus("Đã dừng")
+        refreshUI()
     end
 end
 
 local function startHop()
     if state.running then return end
     state.running = true
-    if startButton then startButton.Text = "STOP" end
+    state.loopId = state.loopId + 1
+    state.fails = 0
+    setStatus("Đang chạy")
     saveState()
-    task.spawn(mainLoop)
+    refreshUI()
+    local myId = state.loopId
+    task.spawn(runLoop, myId)
 end
 
 local function stopHop()
     state.running = false
-    if startButton then startButton.Text = "START" end
-    saveState()
+    state.loopId = state.loopId + 1
     setStatus("Đã dừng")
+    saveState()
+    refreshUI()
 end
 
 local function getGuiParent(): Instance
     if typeof(gethui) == "function" then
-        local ok, hui = pcall(gethui)
-        if ok and hui then return hui end
+        local ok, h = pcall(gethui)
+        if ok and h then return h end
     end
-    local okC = pcall(function() return CoreGui.Name end)
-    if okC then return CoreGui end
-    return LocalPlayer:WaitForChild("PlayerGui")
+    local okC, cg = pcall(function() return CoreGui.Name end)
+    if okC and cg then return CoreGui end
+    return LocalPlayer:WaitForChild("PlayerGui", 10) or CoreGui
 end
 
 local function makeDraggable(handle: GuiObject, target: GuiObject)
     local dragging = false
-    local dragStart, startPos, dragInput
+    local dragInput, dragStart, startPos
     trackConn(handle.InputBegan:Connect(function(input)
         if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
             dragging = true
             dragStart = input.Position
             startPos = target.Position
-            trackConn(input.Changed:Connect(function()
+            local conn
+            conn = input.Changed:Connect(function()
                 if input.UserInputState == Enum.UserInputState.End then
                     dragging = false
+                    if conn then conn:Disconnect() end
                 end
-            end))
+            end)
+            trackConn(conn)
         end
     end))
     trackConn(handle.InputChanged:Connect(function(input)
@@ -326,8 +433,8 @@ local function makeDraggable(handle: GuiObject, target: GuiObject)
     end))
     trackConn(UserInputService.InputChanged:Connect(function(input)
         if input == dragInput and dragging then
-            local delta = input.Position - dragStart
-            target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+            local d = input.Position - dragStart
+            target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
         end
     end))
 end
@@ -340,7 +447,7 @@ end
 
 local function makeButton(text: string, posY: number, parent: Frame): TextButton
     local b = Instance.new("TextButton")
-    b.Size = UDim2.fromScale(0.9, 0.15)
+    b.Size = UDim2.fromScale(0.9, 0.13)
     b.Position = UDim2.fromScale(0.05, posY)
     b.BackgroundColor3 = Color3.fromRGB(40, 40, 48)
     b.BorderSizePixel = 0
@@ -354,8 +461,21 @@ local function makeButton(text: string, posY: number, parent: Frame): TextButton
     return b
 end
 
+local function makeLabel(text: string, posY: number, h: number, color: Color3, parent: Frame): TextLabel
+    local l = Instance.new("TextLabel")
+    l.Size = UDim2.fromScale(0.9, h)
+    l.Position = UDim2.fromScale(0.05, posY)
+    l.BackgroundTransparency = 1
+    l.TextColor3 = color
+    l.TextScaled = true
+    l.Font = Enum.Font.Gotham
+    l.Text = text
+    l.Parent = parent
+    return l
+end
+
 local gui = Instance.new("ScreenGui")
-gui.Name = "DarkwenHopUI"
+gui.Name = "DarkwenHopPRO"
 gui.ResetOnSpawn = false
 gui.IgnoreGuiInset = true
 gui.DisplayOrder = 999
@@ -365,7 +485,7 @@ table.insert(instances, gui)
 local main = Instance.new("Frame")
 main.AnchorPoint = Vector2.new(0.5, 0.5)
 main.Position = UDim2.fromScale(0.5, 0.5)
-main.Size = UDim2.fromScale(0.62, 0.42)
+main.Size = UDim2.fromScale(0.7, 0.5)
 main.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
 main.BorderSizePixel = 0
 main.Visible = false
@@ -378,58 +498,36 @@ stroke.Thickness = 1
 stroke.Parent = main
 
 local sizeLimit = Instance.new("UISizeConstraint")
-sizeLimit.MinSize = Vector2.new(260, 200)
-sizeLimit.MaxSize = Vector2.new(380, 280)
+sizeLimit.MinSize = Vector2.new(280, 250)
+sizeLimit.MaxSize = Vector2.new(400, 330)
 sizeLimit.Parent = main
 
-local title = Instance.new("TextLabel")
-title.Size = UDim2.fromScale(0.9, 0.12)
-title.Position = UDim2.fromScale(0.05, 0.03)
-title.BackgroundTransparency = 1
-title.TextColor3 = Color3.fromRGB(240, 240, 245)
-title.TextScaled = true
+local title = makeLabel("Darkwen Server Hop PRO", 0.03, 0.11, Color3.fromRGB(240, 240, 245), main)
 title.Font = Enum.Font.GothamBold
-title.Text = "Darkwen Server Hop"
-title.Parent = main
+ui.status = makeLabel(state.status, 0.16, 0.09, Color3.fromRGB(170, 200, 255), main)
+ui.hops = makeLabel("Hops: 0", 0.27, 0.08, Color3.fromRGB(200, 200, 210), main)
+ui.last = makeLabel("Last: -", 0.36, 0.08, Color3.fromRGB(220, 170, 170), main)
 
-statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.fromScale(0.9, 0.1)
-statusLabel.Position = UDim2.fromScale(0.05, 0.16)
-statusLabel.BackgroundTransparency = 1
-statusLabel.TextColor3 = Color3.fromRGB(170, 200, 255)
-statusLabel.TextScaled = true
-statusLabel.Font = Enum.Font.Gotham
-statusLabel.Text = state.status
-statusLabel.Parent = main
+ui.start = makeButton("START", 0.5, main)
+ui.anti = makeButton("ANTI-KICK: ON", 0.67, main)
+local resetButton = makeButton("RESET HISTORY", 0.84, main)
 
-hopLabel = Instance.new("TextLabel")
-hopLabel.Size = UDim2.fromScale(0.9, 0.08)
-hopLabel.Position = UDim2.fromScale(0.05, 0.27)
-hopLabel.BackgroundTransparency = 1
-hopLabel.TextColor3 = Color3.fromRGB(200, 200, 210)
-hopLabel.TextScaled = true
-hopLabel.Font = Enum.Font.Gotham
-hopLabel.Text = "Hops: 0"
-hopLabel.Parent = main
-
-startButton = makeButton("START", 0.38, main)
-antiKickButton = makeButton(env.DarkwenHopAntiKick and "ANTI-KICK: ON" or "ANTI-KICK: OFF", 0.56, main)
-local resetButton = makeButton("RESET HISTORY", 0.74, main)
-
-trackConn(startButton.MouseButton1Click:Connect(function()
+trackConn(ui.start.MouseButton1Click:Connect(function()
     if state.running then stopHop() else startHop() end
 end))
 
-trackConn(antiKickButton.MouseButton1Click:Connect(function()
-    env.DarkwenHopAntiKick = not env.DarkwenHopAntiKick
-    antiKickButton.Text = env.DarkwenHopAntiKick and "ANTI-KICK: ON" or "ANTI-KICK: OFF"
+trackConn(ui.anti.MouseButton1Click:Connect(function()
+    env.DarkwenAntiKick = not env.DarkwenAntiKick
+    refreshUI()
 end))
 
 trackConn(resetButton.MouseButton1Click:Connect(function()
     state.visited = {}
     state.visitedOrder = {}
+    state.pool = {}
     saveState()
     setStatus("Đã xóa lịch sử server")
+    refreshUI()
 end))
 
 local toggle = Instance.new("TextButton")
@@ -443,6 +541,7 @@ toggle.Font = Enum.Font.GothamBold
 toggle.Text = "DW"
 toggle.Parent = gui
 makeCorner(toggle, 26)
+
 local toggleStroke = Instance.new("UIStroke")
 toggleStroke.Color = Color3.fromRGB(90, 120, 200)
 toggleStroke.Thickness = 1
@@ -455,15 +554,37 @@ end))
 makeDraggable(toggle, toggle)
 makeDraggable(title, main)
 
-table.insert(instances, main)
+trackConn(UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        main.Visible = not main.Visible
+    end
+end))
 
-local shouldResume = loadState()
-setStatus(shouldResume and "Tự động tiếp tục..." or "Idle")
-hopLabel.Text = "Hops: " .. tostring(state.hops)
+task.spawn(function()
+    local lastKeep = os.clock()
+    while alive do
+        task.wait(1)
+        if not alive then break end
+        dismissPrompts()
+        refreshUI()
+        if os.clock() - lastKeep > 45 then
+            lastKeep = os.clock()
+            pcall(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.new())
+            end)
+        end
+    end
+end)
 
-if shouldResume then
+local resume = loadState()
+setStatus(resume and "Tự động tiếp tục..." or "Idle")
+refreshUI()
+
+if resume then
     task.delay(CONFIG.AutoResumeDelay, function()
-        if not state.running then
+        if alive and not state.running then
             startHop()
         end
     end)
