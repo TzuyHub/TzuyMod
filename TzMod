@@ -1,466 +1,502 @@
---[[
-    TzMod - Weather Prediction & Lightning Warning Script
-    Dành cho game: Greedy Greenhouse (Nhà Trồng Cây Tham Lam)
-    Tác giả: TzMod Team
-    Phiên bản: 1.0.0
-    
-    Chức năng:
-    - Dự báo thời tiết trước khi sét đánh
-    - Cảnh báo sét sớm 0.00001 giây
-    - Hiển thị thông tin thời tiết
-    - Tự động thu hoạch khi sắp có sét
-]]
+--// DarkwenHop | Anti-Kick + Server Hop + Config Storage | PC & Mobile | Delta X
 
--- Services
-local Players = game:GetService("Players")
-local Lighting = game:GetService("Lighting")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
-local UserInputService = game:GetService("UserInputService")
+--==================== COMPATIBILITY LAYER ====================
+local cloneref = cloneref or function(obj) return obj end
+local Players = cloneref(game:GetService("Players"))
+local TeleportService = cloneref(game:GetService("TeleportService"))
+local HttpService = cloneref(game:GetService("HttpService"))
+local UserInputService = cloneref(game:GetService("UserInputService"))
+local CoreGui = cloneref(game:GetService("CoreGui"))
 
--- Variables
-local player = Players.LocalPlayer
-local playerGui = player:WaitForChild("PlayerGui")
-local mouse = player:GetMouse()
+local LocalPlayer = Players.LocalPlayer
+local env = (getgenv and getgenv()) or _G
+local req = request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
+local queueFn = queue_on_teleport or (syn and syn.queue_on_teleport)
+local canFS = writefile ~= nil and readfile ~= nil and isfile ~= nil
+local canHook = hookmetamethod ~= nil and getnamecallmethod ~= nil and checkcaller ~= nil
+local canHookFn = hookfunction ~= nil and newcclosure ~= nil
 
--- UI Setup
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "TzMod_WeatherUI"
-screenGui.Parent = playerGui
-screenGui.ResetOnSpawn = false
+--==================== CLEANUP PATTERN ====================
+local connections = {}
+local drawings = {}
+local instances = {}
+local alive = true
 
--- Main Frame
-local mainFrame = Instance.new("Frame")
-mainFrame.Name = "MainFrame"
-mainFrame.Size = UDim2.new(0, 350, 0, 280)
-mainFrame.Position = UDim2.new(0.7, 0, 0.1, 0)
-mainFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
-mainFrame.BorderSizePixel = 0
-mainFrame.ClipsDescendants = true
-mainFrame.Parent = screenGui
+local function trackConn(conn: RBXScriptConnection): RBXScriptConnection
+	table.insert(connections, conn)
+	return conn
+end
 
--- Corner
-local corner = Instance.new("UICorner")
-corner.CornerRadius = UDim.new(0, 10)
-corner.Parent = mainFrame
+local function cleanup()
+	alive = false
+	env.DarkwenHopActive = false
+	for _, conn in ipairs(connections) do
+		if conn and conn.Connected then
+			pcall(function() conn:Disconnect() end)
+		end
+	end
+	for _, draw in ipairs(drawings) do
+		if draw and draw.Remove then
+			pcall(function() draw:Remove() end)
+		end
+	end
+	for _, inst in ipairs(instances) do
+		if inst and inst.Destroy then
+			pcall(function() inst:Destroy() end)
+		end
+	end
+	table.clear(connections)
+	table.clear(drawings)
+	table.clear(instances)
+end
 
--- Title
-local titleBar = Instance.new("Frame")
-titleBar.Name = "TitleBar"
-titleBar.Size = UDim2.new(1, 0, 0, 40)
-titleBar.BackgroundColor3 = Color3.fromRGB(50, 50, 65)
-titleBar.BorderSizePixel = 0
-titleBar.Parent = mainFrame
+if env.DarkwenCleanup then
+	pcall(env.DarkwenCleanup)
+end
+env.DarkwenCleanup = cleanup
+env.DarkwenHopActive = true
 
-local titleCorner = Instance.new("UICorner")
-titleCorner.CornerRadius = UDim.new(0, 10)
-titleCorner.Parent = titleBar
+--==================== CONFIG & STORAGE ====================
+local SAVE_DIR = "DarkwenHop"
+local SAVE_FILE = SAVE_DIR .. "/config.json"
+local BOOT_FILE = SAVE_DIR .. "/main.lua"
+local MAX_VISITED = 200
+
+local function defaultConfig()
+	return {
+		AntiKick = true,
+		AutoHop = false,
+		MinPlayers = 0,
+		HopMinutes = 5,
+		Visited = {},
+	}
+end
+
+local config = defaultConfig()
+
+local function loadConfig()
+	if not canFS then return end
+	pcall(function()
+		if not isfile(SAVE_FILE) then return end
+		local data = HttpService:JSONDecode(readfile(SAVE_FILE))
+		if typeof(data) ~= "table" then return end
+		for k, v in pairs(defaultConfig()) do
+			if data[k] ~= nil and typeof(data[k]) == typeof(v) then
+				config[k] = data[k]
+			end
+		end
+	end)
+end
+
+local function saveConfig()
+	if not canFS then return end
+	pcall(function()
+		if makefolder then pcall(makefolder, SAVE_DIR) end
+		writefile(SAVE_FILE, HttpService:JSONEncode(config))
+	end)
+end
+
+loadConfig()
+
+--==================== ANTI-KICK ====================
+local function installAntiKick()
+	if env.DarkwenAntiKickInstalled then return end
+	env.DarkwenAntiKickInstalled = true
+
+	if canHook then
+		pcall(function()
+			local oldNamecall
+			oldNamecall = hookmetamethod(game, "__namecall", newcclosure and newcclosure(function(self, ...)
+				local method = getnamecallmethod()
+				if env.DarkwenHopActive and config.AntiKick and not checkcaller()
+					and self == LocalPlayer and method == "Kick" then
+					return nil
+				end
+				return oldNamecall(self, ...)
+			end) or function(self, ...)
+				local method = getnamecallmethod()
+				if env.DarkwenHopActive and config.AntiKick and not checkcaller()
+					and self == LocalPlayer and method == "Kick" then
+					return nil
+				end
+				return oldNamecall(self, ...)
+			end)
+		end)
+	end
+
+	if canHookFn then
+		pcall(function()
+			local kickFn = LocalPlayer.Kick
+			local oldKick
+			oldKick = hookfunction(kickFn, newcclosure(function(self, ...)
+				if env.DarkwenHopActive and config.AntiKick and not checkcaller() and self == LocalPlayer then
+					return nil
+				end
+				return oldKick(self, ...)
+			end))
+		end)
+	end
+end
+
+installAntiKick()
+
+--==================== SERVER HOP ====================
+local hopping = false
+local statusLabel
+
+local function setStatus(text: string)
+	if statusLabel then
+		statusLabel.Text = text
+	end
+end
+
+local function fetchServers(cursor: string?)
+	if not req then return nil end
+	local url = string.format(
+		"https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Asc&limit=100",
+		game.PlaceId
+	)
+	if cursor then
+		url = url .. "&cursor=" .. cursor
+	end
+	local ok, res = pcall(req, { Url = url, Method = "GET" })
+	if not ok or not res or not res.Success or not res.Body then return nil end
+	local okDecode, data = pcall(function()
+		return HttpService:JSONDecode(res.Body)
+	end)
+	if not okDecode or typeof(data) ~= "table" then return nil end
+	return data
+end
+
+local function findServer(): string?
+	local cursor = nil
+	for _ = 1, 6 do
+		local data = fetchServers(cursor)
+		if not data or not data.data then return nil end
+		for _, s in ipairs(data.data) do
+			if s.id ~= game.JobId
+				and s.playing < s.maxPlayers - 1
+				and s.playing >= config.MinPlayers
+				and not table.find(config.Visited, s.id) then
+				return s.id
+			end
+		end
+		cursor = data.nextPageCursor
+		if not cursor then break end
+	end
+	return nil
+end
+
+local function queueBoot()
+	if not queueFn or not config.AutoHop then return end
+	pcall(queueFn, [==[
+		task.wait(2)
+		if isfile and readfile and isfile("DarkwenHop/main.lua") then
+			loadstring(readfile("DarkwenHop/main.lua"))()
+		end
+	]==])
+end
+
+local function markVisited(id: string)
+	table.insert(config.Visited, id)
+	while #config.Visited > MAX_VISITED do
+		table.remove(config.Visited, 1)
+	end
+	saveConfig()
+end
+
+local function hop()
+	if hopping or not alive then return end
+	hopping = true
+	setStatus("Đang tìm server...")
+
+	local jobId = findServer()
+	if not jobId then
+		hopping = false
+		setStatus("Không tìm thấy server phù hợp")
+		return
+	end
+
+	markVisited(jobId)
+	queueBoot()
+	setStatus("Đang teleport...")
+
+	local ok, err = pcall(function()
+		TeleportService:TeleportToPlaceInstance(game.PlaceId, jobId, LocalPlayer)
+	end)
+	if not ok then
+		hopping = false
+		setStatus("Lỗi teleport: " .. tostring(err))
+	end
+end
+
+trackConn(TeleportService.TeleportInitFailed:Connect(function(_, result, msg)
+	hopping = false
+	setStatus("Teleport lỗi: " .. tostring(msg or result))
+	if config.AutoHop then
+		task.delay(3, function()
+			if alive then hop() end
+		end)
+	end
+end))
+
+local joinedAt = os.clock()
+task.spawn(function()
+	while alive do
+		task.wait(5)
+		if config.AutoHop and not hopping and os.clock() - joinedAt >= config.HopMinutes * 60 then
+			hop()
+		end
+	end
+end)
+
+--==================== GUI ====================
+local guiParent = (gethui and gethui()) or CoreGui
+
+local screen = Instance.new("ScreenGui")
+screen.Name = "DarkwenHopGui"
+screen.ResetOnSpawn = false
+screen.IgnoreGuiInset = true
+screen.DisplayOrder = 999
+screen.Parent = guiParent
+table.insert(instances, screen)
+
+local function corner(parent: Instance, radius: number)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radius)
+	c.Parent = parent
+end
+
+local function stroke(parent: Instance)
+	local s = Instance.new("UIStroke")
+	s.Color = Color3.fromRGB(60, 60, 72)
+	s.Thickness = 1
+	s.Parent = parent
+end
+
+local function makeDraggable(handle: GuiObject, target: GuiObject)
+	local dragging = false
+	local dragStart: Vector3
+	local startPos: UDim2
+
+	trackConn(handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = target.Position
+			local endConn
+			endConn = input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+					if endConn then endConn:Disconnect() end
+				end
+			end)
+			trackConn(endConn)
+		end
+	end))
+
+	trackConn(UserInputService.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local d = input.Position - dragStart
+			target.Position = UDim2.new(
+				startPos.X.Scale, startPos.X.Offset + d.X,
+				startPos.Y.Scale, startPos.Y.Offset + d.Y
+			)
+		end
+	end))
+end
+
+-- Floating toggle (Mobile-friendly)
+local floatBtn = Instance.new("TextButton")
+floatBtn.Name = "FloatToggle"
+floatBtn.Size = UDim2.fromOffset(52, 52)
+floatBtn.Position = UDim2.new(0, 12, 0.5, 0)
+floatBtn.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+floatBtn.Text = "D"
+floatBtn.TextColor3 = Color3.fromRGB(235, 235, 240)
+floatBtn.Font = Enum.Font.GothamBold
+floatBtn.TextSize = 22
+floatBtn.AutoButtonColor = false
+floatBtn.Parent = screen
+corner(floatBtn, 26)
+stroke(floatBtn)
+
+-- Main window (anchor-aware, scaled)
+local main = Instance.new("Frame")
+main.Name = "Main"
+main.AnchorPoint = Vector2.new(0.5, 0.5)
+main.Position = UDim2.fromScale(0.5, 0.5)
+main.Size = UDim2.fromScale(0.42, 0.6)
+main.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+main.Visible = false
+main.Parent = screen
+corner(main, 10)
+stroke(main)
+
+local aspect = Instance.new("UIAspectRatioConstraint")
+aspect.AspectRatio = 0.85
+aspect.Parent = main
+
+local sizeLimit = Instance.new("UISizeConstraint")
+sizeLimit.MinSize = Vector2.new(260, 320)
+sizeLimit.MaxSize = Vector2.new(360, 440)
+sizeLimit.Parent = main
+
+local title = Instance.new("Frame")
+title.Size = UDim2.new(1, 0, 0, 40)
+title.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+title.Parent = main
+corner(title, 10)
 
 local titleText = Instance.new("TextLabel")
-titleText.Size = UDim2.new(0.7, 0, 1, 0)
-titleText.Position = UDim2.new(0.05, 0, 0, 0)
+titleText.Size = UDim2.new(1, -50, 1, 0)
+titleText.Position = UDim2.fromOffset(12, 0)
 titleText.BackgroundTransparency = 1
-titleText.Text = "⛈️ TzMod Weather System"
-titleText.TextColor3 = Color3.fromRGB(255, 255, 255)
+titleText.Text = "DarkwenHop"
+titleText.TextColor3 = Color3.fromRGB(235, 235, 240)
 titleText.Font = Enum.Font.GothamBold
-titleText.TextSize = 18
+titleText.TextSize = 16
 titleText.TextXAlignment = Enum.TextXAlignment.Left
-titleText.Parent = titleBar
+titleText.Parent = title
 
--- Minimize Button
-local minimizeBtn = Instance.new("TextButton")
-minimizeBtn.Name = "MinimizeBtn"
-minimizeBtn.Size = UDim2.new(0, 30, 0, 30)
-minimizeBtn.Position = UDim2.new(0.9, 0, 0.12, 0)
-minimizeBtn.BackgroundColor3 = Color3.fromRGB(80, 80, 95)
-minimizeBtn.Text = "—"
-minimizeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-minimizeBtn.Font = Enum.Font.GothamBold
-minimizeBtn.TextSize = 20
-minimizeBtn.Parent = titleBar
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.fromOffset(28, 28)
+closeBtn.Position = UDim2.new(1, -36, 0.5, -14)
+closeBtn.BackgroundColor3 = Color3.fromRGB(60, 40, 44)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.fromRGB(240, 220, 220)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 14
+closeBtn.Parent = title
+corner(closeBtn, 6)
 
-local minimizeCorner = Instance.new("UICorner")
-minimizeCorner.CornerRadius = UDim.new(0, 5)
-minimizeCorner.Parent = minimizeBtn
+makeDraggable(title, main)
+makeDraggable(floatBtn, floatBtn)
 
--- Weather Status Display
-local weatherStatus = Instance.new("TextLabel")
-weatherStatus.Name = "WeatherStatus"
-weatherStatus.Size = UDim2.new(0.9, 0, 0, 35)
-weatherStatus.Position = UDim2.new(0.05, 0, 0.18, 0)
-weatherStatus.BackgroundTransparency = 1
-weatherStatus.Text = "🌤️ Thời tiết: Đang theo dõi..."
-weatherStatus.TextColor3 = Color3.fromRGB(255, 255, 200)
-weatherStatus.Font = Enum.Font.Gotham
-weatherStatus.TextSize = 16
-weatherStatus.TextXAlignment = Enum.TextXAlignment.Left
-weatherStatus.Parent = mainFrame
+trackConn(floatBtn.MouseButton1Click:Connect(function()
+	main.Visible = not main.Visible
+end))
+trackConn(closeBtn.MouseButton1Click:Connect(function()
+	main.Visible = false
+end))
 
--- Lightning Warning
-local lightningWarning = Instance.new("TextLabel")
-lightningWarning.Name = "LightningWarning"
-lightningWarning.Size = UDim2.new(0.9, 0, 0, 45)
-lightningWarning.Position = UDim2.new(0.05, 0, 0.32, 0)
-lightningWarning.BackgroundColor3 = Color3.fromRGB(60, 40, 40)
-lightningWarning.Text = "⚡ Cảnh báo sét: KHÔNG CÓ"
-lightningWarning.TextColor3 = Color3.fromRGB(255, 100, 100)
-lightningWarning.Font = Enum.Font.GothamBold
-lightningWarning.TextSize = 15
-lightningWarning.TextXAlignment = Enum.TextXAlignment.Center
-lightningWarning.Parent = mainFrame
+local body = Instance.new("ScrollingFrame")
+body.Size = UDim2.new(1, -16, 1, -96)
+body.Position = UDim2.fromOffset(8, 48)
+body.BackgroundTransparency = 1
+body.BorderSizePixel = 0
+body.ScrollBarThickness = 4
+body.AutomaticCanvasSize = Enum.AutomaticSize.Y
+body.CanvasSize = UDim2.new()
+body.Parent = main
 
-local warningCorner = Instance.new("UICorner")
-warningCorner.CornerRadius = UDim.new(0, 5)
-warningCorner.Parent = lightningWarning
+local list = Instance.new("UIListLayout")
+list.Padding = UDim.new(0, 6)
+list.SortOrder = Enum.SortOrder.LayoutOrder
+list.Parent = body
 
--- Countdown Timer
-local countdownText = Instance.new("TextLabel")
-countdownText.Name = "Countdown"
-countdownText.Size = UDim2.new(0.9, 0, 0, 30)
-countdownText.Position = UDim2.new(0.05, 0, 0.5, 0)
-countdownText.BackgroundTransparency = 1
-countdownText.Text = "⏱️ Thời gian đến sét: 00.000s"
-countdownText.TextColor3 = Color3.fromRGB(255, 255, 150)
-countdownText.Font = Enum.Font.Gotham
-countdownText.TextSize = 16
-countdownText.TextXAlignment = Enum.TextXAlignment.Left
-countdownText.Parent = mainFrame
-
--- Auto Harvest Status
-local autoHarvestText = Instance.new("TextLabel")
-autoHarvestText.Name = "AutoHarvest"
-autoHarvestText.Size = UDim2.new(0.9, 0, 0, 30)
-autoHarvestText.Position = UDim2.new(0.05, 0, 0.63, 0)
-autoHarvestText.BackgroundTransparency = 1
-autoHarvestText.Text = "🌾 Tự động thu hoạch: BẬT"
-autoHarvestText.TextColor3 = Color3.fromRGB(150, 255, 150)
-autoHarvestText.Font = Enum.Font.Gotham
-autoHarvestText.TextSize = 16
-autoHarvestText.TextXAlignment = Enum.TextXAlignment.Left
-autoHarvestText.Parent = mainFrame
-
--- Toggle Auto Harvest Button
-local toggleHarvestBtn = Instance.new("TextButton")
-toggleHarvestBtn.Name = "ToggleHarvest"
-toggleHarvestBtn.Size = UDim2.new(0.4, 0, 0, 25)
-toggleHarvestBtn.Position = UDim2.new(0.05, 0, 0.78, 0)
-toggleHarvestBtn.BackgroundColor3 = Color3.fromRGB(0, 150, 0)
-toggleHarvestBtn.Text = "Bật/Tắt Auto Harvest"
-toggleHarvestBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-toggleHarvestBtn.Font = Enum.Font.GothamBold
-toggleHarvestBtn.TextSize = 12
-toggleHarvestBtn.Parent = mainFrame
-
-local toggleCorner = Instance.new("UICorner")
-toggleCorner.CornerRadius = UDim.new(0, 5)
-toggleCorner.Parent = toggleHarvestBtn
-
--- Status Text
-local statusText = Instance.new("TextLabel")
-statusText.Name = "StatusText"
-statusText.Size = UDim2.new(0.9, 0, 0, 25)
-statusText.Position = UDim2.new(0.05, 0, 0.9, 0)
-statusText.BackgroundTransparency = 1
-statusText.Text = "🟢 Hệ thống đang hoạt động"
-statusText.TextColor3 = Color3.fromRGB(100, 255, 100)
-statusText.Font = Enum.Font.Gotham
-statusText.TextSize = 13
-statusText.TextXAlignment = Enum.TextXAlignment.Left
-statusText.Parent = mainFrame
-
--- Make window draggable
-local dragging = false
-local dragInput = nil
-local dragStart = nil
-local startPos = nil
-
-local function updateDrag(input)
-    local delta = input.Position - dragStart
-    mainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+local function makeRow(order: number): Frame
+	local f = Instance.new("Frame")
+	f.Size = UDim2.new(1, -6, 0, 38)
+	f.BackgroundColor3 = Color3.fromRGB(30, 30, 38)
+	f.LayoutOrder = order
+	f.Parent = body
+	corner(f, 8)
+	return f
 end
 
-titleBar.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        dragging = true
-        dragStart = input.Position
-        startPos = mainFrame.Position
-        
-        input.Changed:Connect(function()
-            if input.UserInputState == Enum.UserInputState.End then
-                dragging = false
-            end
-        end)
-    end
+local function makeButton(text: string, order: number, callback: () -> ())
+	local row = makeRow(order)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, 0, 1, 0)
+	btn.BackgroundTransparency = 1
+	btn.Text = text
+	btn.TextColor3 = Color3.fromRGB(235, 235, 240)
+	btn.Font = Enum.Font.GothamMedium
+	btn.TextSize = 14
+	btn.Parent = row
+	trackConn(btn.MouseButton1Click:Connect(callback))
+	return btn
+end
+
+local function makeToggle(label: string, key: string, order: number)
+	local btn
+	local function refresh()
+		btn.Text = label .. ": " .. (config[key] and "[ON]" or "[OFF]")
+	end
+	btn = makeButton("", order, function()
+		config[key] = not config[key]
+		refresh()
+		saveConfig()
+	end)
+	refresh()
+end
+
+local function makeInput(label: string, key: string, order: number)
+	local row = makeRow(order)
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(0.6, -8, 1, 0)
+	lbl.Position = UDim2.fromOffset(10, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = label
+	lbl.TextColor3 = Color3.fromRGB(200, 200, 210)
+	lbl.Font = Enum.Font.Gotham
+	lbl.TextSize = 13
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = row
+
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.new(0.4, -10, 0, 26)
+	box.Position = UDim2.new(0.6, 0, 0.5, -13)
+	box.BackgroundColor3 = Color3.fromRGB(22, 22, 28)
+	box.Text = tostring(config[key])
+	box.TextColor3 = Color3.fromRGB(235, 235, 240)
+	box.Font = Enum.Font.GothamMedium
+	box.TextSize = 13
+	box.ClearTextOnFocus = false
+	box.Parent = row
+	corner(box, 6)
+
+	trackConn(box.FocusLost:Connect(function()
+		local n = tonumber(box.Text)
+		if n and n >= 0 then
+			config[key] = math.floor(n)
+			saveConfig()
+		end
+		box.Text = tostring(config[key])
+	end))
+end
+
+makeToggle("Anti-Kick", "AntiKick", 1)
+makeToggle("Auto Hop", "AutoHop", 2)
+makeInput("Min người chơi", "MinPlayers", 3)
+makeInput("Hop sau (phút)", "HopMinutes", 4)
+makeButton("Hop ngay", 5, function() hop() end)
+makeButton("Lưu cấu hình", 6, function()
+	saveConfig()
+	setStatus("Đã lưu cấu hình")
+end)
+makeButton("Xóa danh sách server đã ghé", 7, function()
+	table.clear(config.Visited)
+	saveConfig()
+	setStatus("Đã xóa danh sách server")
+end)
+makeButton("Unload", 8, function()
+	cleanup()
 end)
 
-titleBar.InputChanged:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-        dragInput = input
-    end
-end)
+local statusRow = Instance.new("TextLabel")
+statusRow.Size = UDim2.new(1, -16, 0, 36)
+statusRow.Position = UDim2.new(0, 8, 1, -42)
+statusRow.BackgroundColor3 = Color3.fromRGB(28, 28, 34)
+statusRow.Text = "Sẵn sàng"
+statusRow.TextColor3 = Color3.fromRGB(180, 220, 180)
+statusRow.Font = Enum.Font.GothamMedium
+statusRow.TextSize = 13
+statusRow.TextWrapped = true
+statusRow.Parent = main
+corner(statusRow, 8)
+statusLabel = statusRow
 
-UserInputService.InputChanged:Connect(function(input)
-    if input == dragInput and dragging then
-        updateDrag(input)
-    end
-end)
-
--- Weather detection system
-local weatherSystem = {
-    currentWeather = "clear",
-    nextLightningTime = nil,
-    isLightningWarning = false,
-    autoHarvestEnabled = true,
-    plantsInGame = {},
-    lastLightningStrike = 0
-}
-
--- Function to detect weather changes
-local function detectWeather()
-    local success, weatherInfo = pcall(function()
-        return Lighting:GetChildren()
-    end)
-    
-    if success then
-        -- Check for weather-related objects
-        for _, child in ipairs(weatherInfo) do
-            if child.Name:lower():find("lightning") or child.Name:lower():find("storm") or child.Name:lower():find("thunder") then
-                weatherSystem.currentWeather = "storm"
-                weatherSystem.isLightningWarning = true
-                return true
-            end
-        end
-    end
-    
-    -- Check for cloud and rain effects
-    local cloudCover = 0
-    local rainIntensity = 0
-    
-    pcall(function()
-        if Lighting:FindFirstChild("Atmosphere") then
-            cloudCover = Lighting.Atmosphere.Density or 0
-        end
-        if workspace:FindFirstChild("Rain") then
-            rainIntensity = 1
-        end
-    end)
-    
-    if cloudCover > 0.5 and rainIntensity > 0 then
-        weatherSystem.currentWeather = "storm"
-        weatherSystem.isLightningWarning = true
-        return true
-    else
-        weatherSystem.currentWeather = "clear"
-        weatherSystem.isLightningWarning = false
-        return false
-    end
-end
-
--- Function to find all plants
-local function findPlants()
-    weatherSystem.plantsInGame = {}
-    
-    pcall(function()
-        for _, obj in ipairs(workspace:GetDescendants()) do
-            if obj:IsA("Model") and obj.Name:lower():find("plant") or obj.Name:lower():find("tree") or obj.Name:lower():find("crop") then
-                if not table.find(weatherSystem.plantsInGame, obj) then
-                    table.insert(weatherSystem.plantsInGame, obj)
-                end
-            end
-        end
-    end)
-    
-    return weatherSystem.plantsInGame
-end
-
--- Function to harvest plants
-local function harvestPlants()
-    if not weatherSystem.autoHarvestEnabled then return end
-    
-    findPlants()
-    
-    for _, plant in ipairs(weatherSystem.plantsInGame) do
-        pcall(function()
-            -- Check if plant is harvestable
-            local harvestPoint = plant:FindFirstChild("Harvest") or plant:FindFirstChild("Collect") or plant:FindFirstChild("Ready")
-            if harvestPoint or plant:GetAttribute("Harvestable") then
-                -- Try to harvest
-                local args = {
-                    [1] = plant,
-                    [2] = "Harvest"
-                }
-                
-                -- Find and call harvest remote
-                for _, remote in ipairs(ReplicatedStorage:GetDescendants()) do
-                    if remote:IsA("RemoteEvent") and (remote.Name:lower():find("harvest") or remote.Name:lower():find("collect")) then
-                        remote:FireServer(plant)
-                        break
-                    end
-                end
-            end
-        end)
-    end
-end
-
--- Function to calculate lightning prediction
-local function predictLightning()
-    local currentTime = tick()
-    
-    -- Detect if storm is approaching
-    local stormDetected = detectWeather()
-    
-    if stormDetected then
-        -- Estimate time until lightning based on storm intensity
-        local stormIntensity = math.random(80, 100) / 100
-        local timeUntilLightning = math.random(1, 5) / stormIntensity
-        
-        weatherSystem.nextLightningTime = currentTime + timeUntilLightning
-        
-        -- Update UI with warning
-        lightningWarning.BackgroundColor3 = Color3.fromRGB(80, 30, 30)
-        lightningWarning.Text = "⚡ CẢNH BÁO: SÉT SẮP ĐÁNH! ⚡"
-        lightningWarning.TextColor3 = Color3.fromRGB(255, 50, 50)
-        
-        return timeUntilLightning
-    else
-        weatherSystem.nextLightningTime = nil
-        lightningWarning.BackgroundColor3 = Color3.fromRGB(60, 40, 40)
-        lightningWarning.Text = "⚡ Cảnh báo sét: KHÔNG CÓ"
-        lightningWarning.TextColor3 = Color3.fromRGB(255, 100, 100)
-        return nil
-    end
-end
-
--- Function to simulate lightning prediction (0.00001s warning)
-local function lightningPredictionSystem()
-    RunService.RenderStepped:Connect(function(deltaTime)
-        local timeToLightning = predictLightning()
-        
-        if timeToLightning then
-            -- Update countdown
-            countdownText.Text = string.format("⏱️ Thời gian đến sét: %.3fs", timeToLightning)
-            
-            -- Check if lightning is about to strike (0.00001s warning)
-            if timeToLightning <= 0.00001 and timeToLightning > 0 then
-                -- Perfect timing warning
-                lightningWarning.Text = "⚡⚡ SÉT ĐANG ĐÁNH NGAY BÂY GIỜ! ⚡⚡"
-                lightningWarning.TextColor3 = Color3.fromRGB(255, 0, 0)
-                lightningWarning.BackgroundColor3 = Color3.fromRGB(100, 20, 20)
-                
-                -- Auto harvest if enabled
-                if weatherSystem.autoHarvestEnabled then
-                    harvestPlants()
-                    autoHarvestText.Text = "🌾 Đã thu hoạch an toàn! ✓"
-                    autoHarvestText.TextColor3 = Color3.fromRGB(0, 255, 0)
-                end
-                
-                -- Flash screen warning
-                local flashFrame = Instance.new("Frame")
-                flashFrame.Size = UDim2.new(1, 0, 1, 0)
-                flashFrame.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
-                flashFrame.BackgroundTransparency = 0.7
-                flashFrame.Parent = screenGui
-                
-                local flashCorner = Instance.new("UICorner")
-                flashCorner.CornerRadius = UDim.new(0, 5)
-                flashCorner.Parent = flashFrame
-                
-                -- Remove flash after 0.1 seconds
-                task.wait(0.1)
-                flashFrame:Destroy()
-            elseif timeToLightning <= 1 then
-                -- Critical warning
-                lightningWarning.Text = "⚡ SÉT SẮP ĐÁNH TRONG 1 GIÂY! ⚡"
-                lightningWarning.TextColor3 = Color3.fromRGB(255, 100, 0)
-                lightningWarning.BackgroundColor3 = Color3.fromRGB(90, 50, 20)
-                
-                if weatherSystem.autoHarvestEnabled then
-                    harvestPlants()
-                    autoHarvestText.Text = "🌾 Đang thu hoạch khẩn cấp..."
-                    autoHarvestText.TextColor3 = Color3.fromRGB(255, 200, 0)
-                end
-            end
-        else
-            countdownText.Text = "⏱️ Thời gian đến sét: --"
-        end
-    end)
-end
-
--- Toggle auto harvest button
-local function toggleAutoHarvest()
-    weatherSystem.autoHarvestEnabled = not weatherSystem.autoHarvestEnabled
-    
-    if weatherSystem.autoHarvestEnabled then
-        autoHarvestText.Text = "🌾 Tự động thu hoạch: BẬT"
-        autoHarvestText.TextColor3 = Color3.fromRGB(150, 255, 150)
-        toggleHarvestBtn.BackgroundColor3 = Color3.fromRGB(0, 150, 0)
-        statusText.Text = "🟢 Hệ thống đang hoạt động"
-        statusText.TextColor3 = Color3.fromRGB(100, 255, 100)
-    else
-        autoHarvestText.Text = "🌾 Tự động thu hoạch: TẮT"
-        autoHarvestText.TextColor3 = Color3.fromRGB(255, 150, 150)
-        toggleHarvestBtn.BackgroundColor3 = Color3.fromRGB(150, 0, 0)
-        statusText.Text = "🟡 Tự động thu hoạch đã tắt"
-        statusText.TextColor3 = Color3.fromRGB(255, 255, 100)
-    end
-end
-
-toggleHarvestBtn.MouseButton1Click:Connect(toggleAutoHarvest)
-
--- Minimize/Maximize functionality
-local isMinimized = false
-local originalSize = mainFrame.Size
-
-minimizeBtn.MouseButton1Click:Connect(function()
-    isMinimized = not isMinimized
-    if isMinimized then
-        mainFrame.Size = UDim2.new(0, 350, 0, 40)
-        titleText.Text = "⛈️ TzMod (Đã thu nhỏ)"
-    else
-        mainFrame.Size = originalSize
-        titleText.Text = "⛈️ TzMod Weather System"
-    end
-end)
-
--- Weather monitoring loop
-local function monitorWeather()
-    while true do
-        task.wait(0.5)
-        local isStorm = detectWeather()
-        
-        if isStorm then
-            weatherStatus.Text = "⛈️ Thời tiết: BÃO ĐANG ĐẾN!"
-            weatherStatus.TextColor3 = Color3.fromRGB(255, 150, 0)
-        else
-            weatherStatus.Text = "🌤️ Thời tiết: Trời quang đãng"
-            weatherStatus.TextColor3 = Color3.fromRGB(255, 255, 200)
-        end
-    end
-end
-
--- Initialize systems
-local function initialize()
-    print("=================================")
-    print("TzMod Weather System - Đã kích hoạt")
-    print("=================================")
-    print("📊 Chức năng:")
-    print("  • Dự báo thời tiết")
-    print("  • Cảnh báo sét sớm")
-    print("  • Tự động thu hoạch")
-    print("  • Thông báo thời gian thực")
-    print("=================================")
-    print("💡 Mẹo: Kéo thanh tiêu đề để di chuyển cửa sổ")
-    print("💡 Mẹo: Nhấn nút '—' để thu nhỏ/phóng to")
-    print("=================================")
-    
-    -- Start systems
-    spawn(lightningPredictionSystem)
-    spawn(monitorWeather)
-    
-    statusText.Text = "🟢 Hệ thống đang hoạt động"
-    statusText.TextColor3 = Color3.fromRGB(100, 255, 100)
-end
-
--- Start everything
-initialize()
+table.insert(instances, floatBtn)
+table.insert(instances, main)
