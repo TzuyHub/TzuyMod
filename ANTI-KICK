@@ -41,7 +41,8 @@ local TOGGLE_IMAGE_ID = "rbxassetid://116294082135305"
 local CONFIG = {
     PollInterval = 0.5,       -- Nhẹ CPU cho máy yếu & cloud phone
     HudInterval = 0.5,        -- Cập nhật HUD mỗi 0.5s
-    WebhookInterval = 2,      -- Gửi webhook gom nhóm mỗi 2s khi có biến động
+    WebhookInterval = 1,      -- Kiểm tra gửi webhook mỗi 1s
+    BeliReportStep = 367000,  -- Cày đủ 367,000 Beli (tính từ mốc báo trước) mới gửi webhook
     KeepAliveSec = 40,        -- Chống AFK
     HistoryWindowSec = 60,    -- Cửa sổ tính tốc độ Beli/s & Fragments/s
     StartupDelay = 3,         -- Chờ ổn định dữ liệu khi mới vào game
@@ -159,6 +160,9 @@ local curState = {
 }
 local curListeners = { Beli = {}, Fragments = {} }
 local curHistory = {}
+local hasInitialBeli = false
+local farmedSinceReport = 0
+local pendingGain = 0
 local webhookDirty = false
 local curStart = os.clock()
 
@@ -223,6 +227,13 @@ local function setCurValue(name, newVal)
     local old = curState[name]
     if old == newVal then return end
     curState[name] = newVal
+
+    -- Lần đọc Beli đầu tiên khi vào game chỉ làm mốc, không tính vào số Beli đã cày
+    if name == "Beli" and not hasInitialBeli then
+        hasInitialBeli = true
+        return
+    end
+
     local delta = newVal - old
     for _, fn in ipairs(curListeners[name]) do
         task.spawn(fn, newVal, old, delta)
@@ -445,7 +456,7 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
     rFragRate.Text = "Fragments/s: " .. fmtRate(fs)
 end))
 
--- ============ WEBHOOK DISCORD ============
+-- ============ WEBHOOK DISCORD (CỘNG DỒN ĐỦ >= 367K BELI MỚI BÁO) ============
 local canWebhook = req ~= nil
 if not canWebhook then
     warn("[Tzuy] Executor không hỗ trợ HTTP request -> tắt webhook")
@@ -471,10 +482,14 @@ end
 local function flushWebhook()
     if not webhookDirty or not canWebhook then return end
     webhookDirty = false
+    local gained = pendingGain
+    pendingGain = 0
 
     local bs, fs = getRatePerSec()
     local serverId = (type(game.JobId) == "string" and game.JobId ~= "") and game.JobId or "N/A"
     local placeId = tostring(game.PlaceId)
+
+    local beliText = ("**%s** (+%s | `%s`)"):format(fmtN(curState.Beli), fmtN(gained), fmtRate(bs))
 
     local fields = {
         {
@@ -484,7 +499,7 @@ local function flushWebhook()
         },
         {
             name = "💰 Beli",
-            value = ("**%s** (`%s`)"):format(fmtN(curState.Beli), fmtRate(bs)),
+            value = beliText,
             inline = true,
         },
         {
@@ -530,13 +545,18 @@ task.spawn(function()
     end
 end)
 
-local function onCurChange(_, _, _, delta)
-    if shouldSuppress() or delta == 0 then return end
-    webhookDirty = true
+local function onBeliChange(_, _, delta)
+    if shouldSuppress() or delta <= 0 then return end
+    -- Cộng dồn số Beli cày được kể từ mốc báo trước; tiêu Beli (delta < 0) không làm mất tiến độ
+    farmedSinceReport = farmedSinceReport + delta
+    if farmedSinceReport >= CONFIG.BeliReportStep then
+        pendingGain = pendingGain + farmedSinceReport
+        farmedSinceReport = 0
+        webhookDirty = true
+    end
 end
 
-table.insert(curListeners.Beli, function(nv, ov, d) onCurChange("Beli", nv, ov, d) end)
-table.insert(curListeners.Fragments, function(nv, ov, d) onCurChange("Fragments", nv, ov, d) end)
+table.insert(curListeners.Beli, function(nv, ov, d) onBeliChange(nv, ov, d) end)
 
 env.TzuyCurrency = {
     Get = function()
@@ -546,6 +566,7 @@ env.TzuyCurrency = {
             Fragments = curState.Fragments,
             BeliPerSec = b,
             FragmentsPerSec = f,
+            FarmedSinceReport = farmedSinceReport,
             Ready = curState.Ready,
         }
     end,
