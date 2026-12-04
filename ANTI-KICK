@@ -1,5 +1,5 @@
 --[[
-    Tzuy-BÁO CÁO TÀI KHOẢN | Toggle Exucutor Khi HOP sv + Kiểm tra Server Hop + ANTI-KICK GitHub + Giám sát Beli/Fragments + Webhook
+    Tzuy-BÁO CÁO TÀI KHOẢN | Thời gian hoạt động + Toggle Exucutor Khi HOP sv + ANTI-KICK GitHub + Giám sát Beli/Fragments + Webhook
     Tương thích: Mọi dòng máy (yếu -> mạnh), mọi Cloud Phone (Redfinger, UgPhone, LDCloud...), mọi Executor (Delta X, Codex, Arceus X, Fluxus, Wave...)
 ]]
 
@@ -320,6 +320,14 @@ local function fmtRate(r)
     end
 end
 
+local function fmtTime(sec)
+    local total = math.max(0, math.floor(tonumber(sec) or 0))
+    local h = math.floor(total / 3600)
+    local m = math.floor((total % 3600) / 60)
+    local s = total % 60
+    return string.format("%02d:%02d:%02d", h, m, s)
+end
+
 local function findValueObject(name)
     local d = LocalPlayer:FindFirstChild("Data")
     if d then
@@ -489,7 +497,7 @@ local cMain = Instance.new("Frame")
 cMain.Name = "Main"
 cMain.AnchorPoint = Vector2.new(1, 0)
 cMain.Position = UDim2.new(0.98, 0, 0.04, 0)
-cMain.Size = UDim2.fromOffset(235, 184)
+cMain.Size = UDim2.fromOffset(235, 207)
 cMain.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
 cMain.BorderSizePixel = 0
 cMain.Visible = true
@@ -533,14 +541,16 @@ local rBeli = makeRow(2, "Beli")
 local rBeliRate = makeRow(3, "Beli/s")
 local rFrag = makeRow(4, "Fragments")
 local rFragRate = makeRow(5, "Fragments/s")
+local rUptime = makeRow(6, "Hoạt động")
 
 rAcc.Text = "Tài khoản: " .. accountName
+rUptime.Text = "Hoạt động: 00:00:00"
 
 -- Toggle nhỏ "Exucutor Khi HOP sv"
 local hopExecBtn = Instance.new("TextButton")
 hopExecBtn.Name = "HopExecToggle"
 hopExecBtn.Size = UDim2.new(1, -16, 0, 26)
-hopExecBtn.Position = UDim2.new(0, 8, 0, 150)
+hopExecBtn.Position = UDim2.new(0, 8, 0, 173)
 hopExecBtn.BorderSizePixel = 0
 hopExecBtn.Font = Enum.Font.GothamBold
 hopExecBtn.TextSize = 11
@@ -610,6 +620,7 @@ trackConn(RunService.Heartbeat:Connect(function(dt)
     rBeliRate.Text = "Beli/s: " .. fmtRate(bs)
     rFrag.Text = "Fragments: " .. fmtN(curState.Fragments)
     rFragRate.Text = "Fragments/s: " .. fmtRate(fs)
+    rUptime.Text = "Hoạt động: " .. fmtTime(os.clock() - curStart)
 end))
 
 -- ============ WEBHOOK DISCORD (CỘNG DỒN ĐỦ >= 367K BELI MỚI BÁO) ============
@@ -644,6 +655,7 @@ local function flushWebhook()
     local bs, fs = getRatePerSec()
     local serverId = (type(game.JobId) == "string" and game.JobId ~= "") and game.JobId or "N/A"
     local placeId = tostring(game.PlaceId)
+    local uptimeStr = fmtTime(os.clock() - curStart)
 
     local beliText = ("**%s** (+%s | `%s`)"):format(fmtN(curState.Beli), fmtN(gained), fmtRate(bs))
 
@@ -671,6 +683,11 @@ local function flushWebhook()
         {
             name = "🎮 Place id",
             value = ("`%s`"):format(placeId),
+            inline = false,
+        },
+        {
+            name = "⏱️ Hoạt động trong server",
+            value = ("`%s`"):format(uptimeStr),
             inline = false,
         },
     }
@@ -721,6 +738,7 @@ env.TzuyCurrency = {
             Fragments = curState.Fragments,
             BeliPerSec = b,
             FragmentsPerSec = f,
+            ServerUptimeSec = math.floor(os.clock() - curStart),
             FarmedSinceReport = farmedSinceReport,
             Ready = curState.Ready,
         }
