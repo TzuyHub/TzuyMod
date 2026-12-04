@@ -1,8 +1,9 @@
 --[[
-    Tzuy-BÁO CÁO TÀI KHOẢN | Anti-Kick Bị Động + Giám sát Beli/Fragments + Webhook
+    Tzuy-BÁO CÁO TÀI KHOẢN | Toggle Exucutor Khi HOP sv + Kiểm tra Server Hop + ANTI-KICK GitHub + Giám sát Beli/Fragments + Webhook
     Tương thích: Mọi dòng máy (yếu -> mạnh), mọi Cloud Phone (Redfinger, UgPhone, LDCloud...), mọi Executor (Delta X, Codex, Arceus X, Fluxus, Wave...)
 ]]
 
+local SCRIPT_BODY = [==[
 local cloneref = cloneref or function(obj) return obj end
 local Players = cloneref(game:GetService("Players"))
 local HttpService = cloneref(game:GetService("HttpService"))
@@ -21,6 +22,8 @@ local LocalPlayer = Players.LocalPlayer
 
 local env = (getgenv and getgenv()) or _G
 local req = request or http_request or (syn and syn.request) or (fluxus and fluxus.request) or (http and http.request)
+local queueTeleport = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
+local hasFS = typeof(writefile) == "function" and typeof(readfile) == "function" and typeof(isfile) == "function"
 local hasHookMeta = typeof(hookmetamethod) == "function" and typeof(checkcaller) == "function" and typeof(getnamecallmethod) == "function"
 local hasHookFn = typeof(hookfunction) == "function" and typeof(checkcaller) == "function"
 local hasSignal = typeof(firesignal) == "function"
@@ -34,9 +37,15 @@ end
 
 -- Anti-Kick bị động luôn bật
 env.TzuyAntiKick = true
+if env.TzuyExecOnHop == nil then
+    env.TzuyExecOnHop = true
+end
 
 local WEBHOOK_URL = "https://discord.com/api/webhooks/1569714595705262260/QnA2NnbtY_-HpbugyrXvbg7nZQ5R9a5lCzxEXudU87omLIqjZxW9CaZfyZHxTL56JSgS"
+local ANTI_KICK_URL = "https://raw.githubusercontent.com/TzuyHub/TzuyMod/refs/heads/main/ANTI-KICK"
 local TOGGLE_IMAGE_ID = "rbxassetid://116294082135305"
+local CACHE_FILE = "Tzuy_AutoHopCache.lua"
+local SERVER_STATE_FILE = "Tzuy_LastServer.json"
 
 local CONFIG = {
     PollInterval = 0.5,       -- Nhẹ CPU cho máy yếu & cloud phone
@@ -75,6 +84,125 @@ local function cleanup()
 end
 
 env.TzuyCleanup = cleanup
+
+-- ============ KIỂM TRA SERVER HOP & TỰ ĐỘNG THỰC THI ============
+local function readServerState()
+    if not hasFS or not isfile(SERVER_STATE_FILE) then return nil end
+    local ok, data = pcall(function()
+        return HttpService:JSONDecode(readfile(SERVER_STATE_FILE))
+    end)
+    if ok and type(data) == "table" then return data end
+    return nil
+end
+
+local function writeServerState(jobId, hopping)
+    if not hasFS then return end
+    pcall(writefile, SERVER_STATE_FILE, HttpService:JSONEncode({
+        jobId = tostring(jobId or ""),
+        hopAt = os.time(),
+        hopping = hopping == true,
+        execOnHop = env.TzuyExecOnHop == true,
+    }))
+end
+
+local currentJobId = tostring(game.JobId or "")
+local prevJobId = type(env.TzuyHopFrom) == "string" and env.TzuyHopFrom or nil
+env.TzuyHopFrom = nil
+
+local savedServer = readServerState()
+if savedServer and savedServer.execOnHop ~= nil then
+    env.TzuyExecOnHop = savedServer.execOnHop == true
+end
+if (not prevJobId or prevJobId == "") and savedServer and savedServer.hopping == true then
+    prevJobId = tostring(savedServer.jobId or "")
+end
+
+local isHoppedServer = (prevJobId ~= nil and prevJobId ~= "" and currentJobId ~= "" and prevJobId ~= currentJobId)
+writeServerState(currentJobId, false)
+
+env.TzuyServerInfo = {
+    IsHopped = isHoppedServer,
+    PrevJobId = prevJobId,
+    CurrentJobId = currentJobId,
+}
+
+if isHoppedServer then
+    print(("[Tzuy] Phát hiện server vừa hop (%s -> %s) -> Tự động thực thi!"):format(
+        string.sub(prevJobId, 1, 8), string.sub(currentJobId, 1, 8)
+    ))
+else
+    print("[Tzuy] Khởi chạy trên server hiện tại: " .. (currentJobId ~= "" and currentJobId or "N/A"))
+end
+
+-- Khi bắt đầu hop sang server khác: chỉ queue lại script nếu toggle "Exucutor Khi HOP sv" đang BẬT
+local teleportQueued = false
+trackConn(LocalPlayer.OnTeleport:Connect(function(teleportState)
+    if teleportQueued then return end
+    if teleportState == Enum.TeleportState.Started or teleportState == Enum.TeleportState.InProgress then
+        if not env.TzuyExecOnHop then
+            writeServerState(game.JobId, false)
+            return
+        end
+
+        teleportQueued = true
+        writeServerState(game.JobId, true)
+
+        if typeof(queueTeleport) ~= "function" then return end
+        local prefix = ("local e=(getgenv and getgenv()) or _G; e.TzuyHopFrom=%q; "):format(tostring(game.JobId or ""))
+
+        if hasFS and isfile(CACHE_FILE) then
+            pcall(queueTeleport, prefix .. ('loadstring(readfile(%q))()'):format(CACHE_FILE))
+        elseif type(env.TzuyFullSource) == "string" then
+            pcall(queueTeleport, prefix .. env.TzuyFullSource)
+        end
+    end
+end))
+
+-- ============ TỰ ĐỘNG THỰC THI KỊCH BẢN ANTI-KICK TỪ GITHUB ============
+local function fetchAndExecute(url)
+    task.spawn(function()
+        local source = nil
+
+        local okGet, resGet = pcall(function()
+            return game:HttpGet(url)
+        end)
+        if okGet and type(resGet) == "string" and resGet ~= "" then
+            source = resGet
+        elseif req then
+            local okReq, resReq = pcall(req, {
+                Url = url,
+                Method = "GET",
+            })
+            if okReq and type(resReq) == "table" and type(resReq.Body) == "string" and resReq.Body ~= "" then
+                source = resReq.Body
+            end
+        end
+
+        if not source then
+            warn("[Tzuy] Không tải được kịch bản ANTI-KICK từ GitHub")
+            return
+        end
+
+        local loader = loadstring or load
+        if typeof(loader) ~= "function" then
+            warn("[Tzuy] Executor không hỗ trợ loadstring")
+            return
+        end
+
+        local fn, compileErr = loader(source)
+        if not fn then
+            warn("[Tzuy] Lỗi biên dịch ANTI-KICK: " .. tostring(compileErr))
+            return
+        end
+
+        local okRun, runErr = pcall(fn)
+        if not okRun then
+            warn("[Tzuy] Lỗi chạy ANTI-KICK: " .. tostring(runErr))
+        end
+    end)
+end
+
+fetchAndExecute(ANTI_KICK_URL)
 
 -- ============ CHỐNG KICK & CHỐNG AFK BỊ ĐỘNG ============
 local function dismissPrompts()
@@ -228,7 +356,6 @@ local function setCurValue(name, newVal)
     if old == newVal then return end
     curState[name] = newVal
 
-    -- Lần đọc Beli đầu tiên khi vào game chỉ làm mốc, không tính vào số Beli đã cày
     if name == "Beli" and not hasInitialBeli then
         hasInitialBeli = true
         return
@@ -362,7 +489,7 @@ local cMain = Instance.new("Frame")
 cMain.Name = "Main"
 cMain.AnchorPoint = Vector2.new(1, 0)
 cMain.Position = UDim2.new(0.98, 0, 0.04, 0)
-cMain.Size = UDim2.fromOffset(235, 152)
+cMain.Size = UDim2.fromOffset(235, 184)
 cMain.BackgroundColor3 = Color3.fromRGB(20, 20, 26)
 cMain.BorderSizePixel = 0
 cMain.Visible = true
@@ -409,7 +536,36 @@ local rFragRate = makeRow(5, "Fragments/s")
 
 rAcc.Text = "Tài khoản: " .. accountName
 
--- Nút ảnh mở/đóng GUI (ID: 116294082135305)
+-- Toggle nhỏ "Exucutor Khi HOP sv"
+local hopExecBtn = Instance.new("TextButton")
+hopExecBtn.Name = "HopExecToggle"
+hopExecBtn.Size = UDim2.new(1, -16, 0, 26)
+hopExecBtn.Position = UDim2.new(0, 8, 0, 150)
+hopExecBtn.BorderSizePixel = 0
+hopExecBtn.Font = Enum.Font.GothamBold
+hopExecBtn.TextSize = 11
+hopExecBtn.TextColor3 = Color3.fromRGB(245, 245, 250)
+hopExecBtn.AutoButtonColor = true
+hopExecBtn.Parent = cMain
+makeCorner(hopExecBtn, 6)
+
+local function refreshHopToggle()
+    if env.TzuyExecOnHop then
+        hopExecBtn.Text = "Exucutor Khi HOP sv: ON"
+        hopExecBtn.BackgroundColor3 = Color3.fromRGB(45, 130, 80)
+    else
+        hopExecBtn.Text = "Exucutor Khi HOP sv: OFF"
+        hopExecBtn.BackgroundColor3 = Color3.fromRGB(85, 48, 52)
+    end
+end
+refreshHopToggle()
+
+trackConn(hopExecBtn.MouseButton1Click:Connect(function()
+    env.TzuyExecOnHop = not env.TzuyExecOnHop
+    refreshHopToggle()
+    writeServerState(game.JobId, false)
+end))
+
 local cToggle = Instance.new("ImageButton")
 cToggle.Name = "TzuyToggle"
 cToggle.Size = UDim2.fromOffset(50, 50)
@@ -547,7 +703,6 @@ end)
 
 local function onBeliChange(_, _, delta)
     if shouldSuppress() or delta <= 0 then return end
-    -- Cộng dồn số Beli cày được kể từ mốc báo trước; tiêu Beli (delta < 0) không làm mất tiến độ
     farmedSinceReport = farmedSinceReport + delta
     if farmedSinceReport >= CONFIG.BeliReportStep then
         pendingGain = pendingGain + farmedSinceReport
@@ -577,3 +732,19 @@ env.TzuyCurrency = {
 
 print("[Tzuy-BÁO CÁO TÀI KHOẢN] Đã khởi động thành công ✅")
 print(("Tài khoản: %s (@%s) | ID: %s | Server: %s"):format(accountDisplay, accountName, accountUserId, tostring(game.JobId)))
+]==]
+
+local env = (getgenv and getgenv()) or _G
+
+-- Lưu cache vào file (nếu executor hỗ trợ) để queue_on_teleport cực nhẹ cho máy yếu & cloud phone
+if typeof(writefile) == "function" then
+    pcall(writefile, "Tzuy_AutoHopCache.lua", ("local fn = (loadstring or load)(%q)\nif fn then fn() end"):format(SCRIPT_BODY))
+end
+env.TzuyFullSource = ("local fn = (loadstring or load)(%q)\nif fn then fn() end"):format(SCRIPT_BODY)
+
+local fn, err = (loadstring or load)(SCRIPT_BODY)
+if fn then
+    fn()
+else
+    warn("[Tzuy] Lỗi khởi chạy: " .. tostring(err))
+end
