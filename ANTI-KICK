@@ -1,5 +1,5 @@
 --[[
-    Tzuy-BÁO CÁO TÀI KHOẢN | Siêu nhẹ chống lag + Fix đóng/mở menu + Thời gian hoạt động + Toggle Hop
+    Tzuy-BÁO CÁO TÀI KHOẢN | Anti-Kick Bị Động = TRUE + Siêu nhẹ chống lag + Thời gian hoạt động + Toggle Hop
     Tương thích: Mọi dòng máy (yếu -> mạnh), mọi Cloud Phone (Redfinger, UgPhone, LDCloud...), mọi Executor (Delta X, Codex, Arceus X, Fluxus, Wave...)
 ]]
 
@@ -34,8 +34,11 @@ if env.TzuyCleanup then
     pcall(env.TzuyCleanup)
 end
 
--- Anti-Kick bị động luôn bật
+-- Anti-Kick bị động luôn được bật = true
+local PASSIVE_ANTI_KICK = true
 env.TzuyAntiKick = true
+env.DarkwenAntiKick = true
+
 if env.TzuyExecOnHop == nil then
     env.TzuyExecOnHop = true
 end
@@ -132,7 +135,6 @@ else
     print("[Tzuy] Khởi chạy trên server hiện tại: " .. (currentJobId ~= "" and currentJobId or "N/A"))
 end
 
--- Khi bắt đầu hop sang server khác: chỉ queue lại script nếu toggle "Exucutor Khi HOP sv" đang BẬT
 local teleportQueued = false
 trackConn(LocalPlayer.OnTeleport:Connect(function(teleportState)
     if teleportQueued then return end
@@ -156,7 +158,7 @@ trackConn(LocalPlayer.OnTeleport:Connect(function(teleportState)
     end
 end))
 
--- ============ TỰ ĐỘNG THỰC THI KỊCH BẢN ANTI-KICK TỪ GITHUB (1 LẦN / SERVER) ============
+-- ============ ANTI-KICK BỊ ĐỘNG = TRUE (DARKWEN + GITHUB ANTI-KICK) ============
 local function fetchAndExecute(url)
     task.spawn(function()
         local source = nil
@@ -185,7 +187,6 @@ if not env.TzuyExternalAntiKickLoaded then
     fetchAndExecute(ANTI_KICK_URL)
 end
 
--- ============ CHỐNG KICK & CHỐNG AFK BỊ ĐỘNG (CÀI 1 LẦN, KHÔNG LẶP HOOK) ============
 local function dismissPrompts()
     if not hasSignal then return end
     pcall(function()
@@ -206,7 +207,7 @@ if not env.TzuyHooksInstalled then
         pcall(function()
             local oldNamecall
             oldNamecall = hookmetamethod(game, "__namecall", wrapC(function(self, ...)
-                if env.TzuyAntiKick and self == LocalPlayer and not checkcaller() and getnamecallmethod() == "Kick" then
+                if PASSIVE_ANTI_KICK and self == LocalPlayer and not checkcaller() and getnamecallmethod() == "Kick" then
                     return nil
                 end
                 return oldNamecall(self, ...)
@@ -218,7 +219,7 @@ if not env.TzuyHooksInstalled then
         pcall(function()
             local oldKick
             oldKick = hookfunction(LocalPlayer.Kick, wrapC(function(self, ...)
-                if env.TzuyAntiKick and self == LocalPlayer and not checkcaller() then
+                if PASSIVE_ANTI_KICK and self == LocalPlayer and not checkcaller() then
                     return nil
                 end
                 return oldKick(self, ...)
@@ -263,7 +264,6 @@ local pendingGain = 0
 local webhookDirty = false
 local curStart = os.clock()
 
--- Ring buffer 64 phần tử tránh table.remove(t, 1) gây lag
 local HIST_CAP = 64
 local histBuf = table.create(HIST_CAP)
 local histHead = 1
@@ -535,7 +535,6 @@ rFrag.Text = "Fragments: 0"
 rFragRate.Text = "Fragments/s: 0/s"
 rUptime.Text = "Hoạt động: 00:00:00"
 
--- Toggle nhỏ "Exucutor Khi HOP sv"
 local hopExecBtn = Instance.new("TextButton")
 hopExecBtn.Name = "HopExecToggle"
 hopExecBtn.Size = UDim2.new(1, -16, 0, 26)
@@ -589,7 +588,6 @@ cTStroke.Parent = cToggle
 makeDraggable(cHeader, cMain)
 local wasToggleDragged = makeDraggable(cToggle, cToggle)
 
--- Dùng Activated + debounce 0.3s + kiểm tra không phải kéo nút -> hết hẳn lỗi đóng xong tự mở lại
 local lastToggleAt = 0
 trackConn(cToggle.Activated:Connect(function()
     if wasToggleDragged() then return end
@@ -695,7 +693,6 @@ local lastKeep = os.clock()
 local lastWebhookAt = 0
 
 task.spawn(function()
-    -- Tìm Beli / Fragments lúc mới vào
     for _ = 1, 20 do
         if not alive then return end
         if not curState.BeliObj then bindObject("Beli", findValueObject("Beli")) end
@@ -707,11 +704,13 @@ task.spawn(function()
 
     while alive do
         local now = os.clock()
+        env.TzuyAntiKick = true
+        env.DarkwenAntiKick = true
+
         if not env.TzuyReadyForWebhook and (now - curStart) >= CONFIG.StartupDelay then
             env.TzuyReadyForWebhook = true
         end
 
-        -- Gắn lại object nếu bị reset khi respawn
         if not curState.BeliObj or not curState.BeliObj.Parent then
             bindObject("Beli", findValueObject("Beli"))
         end
@@ -726,7 +725,6 @@ task.spawn(function()
 
         pushHistory(now, curState.Beli, curState.Fragments)
 
-        -- Chỉ cập nhật chữ trên HUD khi menu đang mở và giá trị thực sự thay đổi
         if cMain.Visible then
             local bs, fs = getRatePerSec()
             local bStr = "Beli: " .. fmtN(curState.Beli)
@@ -742,13 +740,11 @@ task.spawn(function()
             if upStr ~= lastUptimeStr then lastUptimeStr = upStr; rUptime.Text = upStr end
         end
 
-        -- Gửi webhook khi đủ mốc 367k
         if webhookDirty and (now - lastWebhookAt) >= CONFIG.WebhookCooldown then
             lastWebhookAt = now
             pcall(flushWebhook)
         end
 
-        -- Keep-Alive chống AFK mỗi 40s
         if (now - lastKeep) >= CONFIG.KeepAliveSec then
             lastKeep = now
             pcall(function()
@@ -771,6 +767,7 @@ env.TzuyCurrency = {
             FragmentsPerSec = f,
             ServerUptimeSec = math.floor(os.clock() - curStart),
             FarmedSinceReport = farmedSinceReport,
+            AntiKick = true,
             Ready = curState.Ready,
         }
     end,
@@ -779,13 +776,12 @@ env.TzuyCurrency = {
     SetHudVisible = function(v) cMain.Visible = v and true or false end,
 }
 
-print("[Tzuy-BÁO CÁO TÀI KHOẢN] Đã khởi động thành công ✅")
+print("[Tzuy-BÁO CÁO TÀI KHOẢN] Đã khởi động thành công (Anti-Kick bị động: TRUE) ✅")
 print(("Tài khoản: %s (@%s) | ID: %s | Server: %s"):format(accountDisplay, accountName, accountUserId, tostring(game.JobId)))
 ]==]
 
 local env = (getgenv and getgenv()) or _G
 
--- Lưu cache vào file (nếu executor hỗ trợ) để queue_on_teleport cực nhẹ cho máy yếu & cloud phone
 if typeof(writefile) == "function" then
     pcall(writefile, "Tzuy_AutoHopCache.lua", ("local fn = (loadstring or load)(%q)\nif fn then fn() end"):format(SCRIPT_BODY))
 end
