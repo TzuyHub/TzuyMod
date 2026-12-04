@@ -1,5 +1,5 @@
 --[[
-    Tzuy-BÁO CÁO TÀI KHOẢN | Thời gian hoạt động + Toggle Exucutor Khi HOP sv + ANTI-KICK GitHub + Giám sát Beli/Fragments + Webhook
+    Tzuy-BÁO CÁO TÀI KHOẢN | Siêu nhẹ chống lag + Fix đóng/mở menu + Thời gian hoạt động + Toggle Hop
     Tương thích: Mọi dòng máy (yếu -> mạnh), mọi Cloud Phone (Redfinger, UgPhone, LDCloud...), mọi Executor (Delta X, Codex, Arceus X, Fluxus, Wave...)
 ]]
 
@@ -11,7 +11,6 @@ local UserInputService = cloneref(game:GetService("UserInputService"))
 local GuiService = cloneref(game:GetService("GuiService"))
 local CoreGui = cloneref(game:GetService("CoreGui"))
 local VirtualUser = cloneref(game:GetService("VirtualUser"))
-local RunService = cloneref(game:GetService("RunService"))
 
 if not game:IsLoaded() then
     game.Loaded:Wait()
@@ -48,9 +47,8 @@ local CACHE_FILE = "Tzuy_AutoHopCache.lua"
 local SERVER_STATE_FILE = "Tzuy_LastServer.json"
 
 local CONFIG = {
-    PollInterval = 0.5,       -- Nhẹ CPU cho máy yếu & cloud phone
-    HudInterval = 0.5,        -- Cập nhật HUD mỗi 0.5s
-    WebhookInterval = 1,      -- Kiểm tra gửi webhook mỗi 1s
+    LoopInterval = 1,         -- Chỉ chạy 1 vòng lặp mỗi 1s (không dùng Heartbeat -> 0% ảnh hưởng FPS)
+    WebhookCooldown = 2,      -- Giãn cách tối thiểu giữa các lần gửi webhook
     BeliReportStep = 367000,  -- Cày đủ 367,000 Beli (tính từ mốc báo trước) mới gửi webhook
     KeepAliveSec = 40,        -- Chống AFK
     HistoryWindowSec = 60,    -- Cửa sổ tính tốc độ Beli/s & Fragments/s
@@ -158,53 +156,36 @@ trackConn(LocalPlayer.OnTeleport:Connect(function(teleportState)
     end
 end))
 
--- ============ TỰ ĐỘNG THỰC THI KỊCH BẢN ANTI-KICK TỪ GITHUB ============
+-- ============ TỰ ĐỘNG THỰC THI KỊCH BẢN ANTI-KICK TỪ GITHUB (1 LẦN / SERVER) ============
 local function fetchAndExecute(url)
     task.spawn(function()
         local source = nil
-
         local okGet, resGet = pcall(function()
             return game:HttpGet(url)
         end)
         if okGet and type(resGet) == "string" and resGet ~= "" then
             source = resGet
         elseif req then
-            local okReq, resReq = pcall(req, {
-                Url = url,
-                Method = "GET",
-            })
+            local okReq, resReq = pcall(req, { Url = url, Method = "GET" })
             if okReq and type(resReq) == "table" and type(resReq.Body) == "string" and resReq.Body ~= "" then
                 source = resReq.Body
             end
         end
-
-        if not source then
-            warn("[Tzuy] Không tải được kịch bản ANTI-KICK từ GitHub")
-            return
-        end
+        if not source then return end
 
         local loader = loadstring or load
-        if typeof(loader) ~= "function" then
-            warn("[Tzuy] Executor không hỗ trợ loadstring")
-            return
-        end
-
-        local fn, compileErr = loader(source)
-        if not fn then
-            warn("[Tzuy] Lỗi biên dịch ANTI-KICK: " .. tostring(compileErr))
-            return
-        end
-
-        local okRun, runErr = pcall(fn)
-        if not okRun then
-            warn("[Tzuy] Lỗi chạy ANTI-KICK: " .. tostring(runErr))
-        end
+        if typeof(loader) ~= "function" then return end
+        local fn = loader(source)
+        if fn then pcall(fn) end
     end)
 end
 
-fetchAndExecute(ANTI_KICK_URL)
+if not env.TzuyExternalAntiKickLoaded then
+    env.TzuyExternalAntiKickLoaded = true
+    fetchAndExecute(ANTI_KICK_URL)
+end
 
--- ============ CHỐNG KICK & CHỐNG AFK BỊ ĐỘNG ============
+-- ============ CHỐNG KICK & CHỐNG AFK BỊ ĐỘNG (CÀI 1 LẦN, KHÔNG LẶP HOOK) ============
 local function dismissPrompts()
     if not hasSignal then return end
     pcall(function()
@@ -218,28 +199,32 @@ local function dismissPrompts()
     end)
 end
 
-if hasHookMeta then
-    pcall(function()
-        local oldNamecall
-        oldNamecall = hookmetamethod(game, "__namecall", wrapC(function(self, ...)
-            if env.TzuyAntiKick and self == LocalPlayer and not checkcaller() and getnamecallmethod() == "Kick" then
-                return nil
-            end
-            return oldNamecall(self, ...)
-        end))
-    end)
-end
+if not env.TzuyHooksInstalled then
+    env.TzuyHooksInstalled = true
 
-if hasHookFn then
-    pcall(function()
-        local oldKick
-        oldKick = hookfunction(LocalPlayer.Kick, wrapC(function(self, ...)
-            if env.TzuyAntiKick and self == LocalPlayer and not checkcaller() then
-                return nil
-            end
-            return oldKick(self, ...)
-        end))
-    end)
+    if hasHookMeta then
+        pcall(function()
+            local oldNamecall
+            oldNamecall = hookmetamethod(game, "__namecall", wrapC(function(self, ...)
+                if env.TzuyAntiKick and self == LocalPlayer and not checkcaller() and getnamecallmethod() == "Kick" then
+                    return nil
+                end
+                return oldNamecall(self, ...)
+            end))
+        end)
+    end
+
+    if hasHookFn then
+        pcall(function()
+            local oldKick
+            oldKick = hookfunction(LocalPlayer.Kick, wrapC(function(self, ...)
+                if env.TzuyAntiKick and self == LocalPlayer and not checkcaller() then
+                    return nil
+                end
+                return oldKick(self, ...)
+            end))
+        end)
+    end
 end
 
 if hasConns then
@@ -263,22 +248,7 @@ trackConn(GuiService.ErrorMessageChanged:Connect(function(msg)
     end
 end))
 
-task.spawn(function()
-    local lastKeep = os.clock()
-    while alive do
-        task.wait(2)
-        if not alive then break end
-        if os.clock() - lastKeep >= CONFIG.KeepAliveSec then
-            lastKeep = os.clock()
-            pcall(function()
-                VirtualUser:CaptureController()
-                VirtualUser:ClickButton2(Vector2.new())
-            end)
-        end
-    end
-end)
-
--- ============ MÔ-ĐUN TIỀN TỆ ============
+-- ============ MÔ-ĐUN TIỀN TỆ (RING BUFFER SIÊU NHẸ) ============
 local curState = {
     Beli = 0,
     Fragments = 0,
@@ -287,12 +257,53 @@ local curState = {
     Ready = false,
 }
 local curListeners = { Beli = {}, Fragments = {} }
-local curHistory = {}
 local hasInitialBeli = false
 local farmedSinceReport = 0
 local pendingGain = 0
 local webhookDirty = false
 local curStart = os.clock()
+
+-- Ring buffer 64 phần tử tránh table.remove(t, 1) gây lag
+local HIST_CAP = 64
+local histBuf = table.create(HIST_CAP)
+local histHead = 1
+local histCount = 0
+
+local function pushHistory(now, beli, frags)
+    local idx = ((histHead + histCount - 1) % HIST_CAP) + 1
+    if histCount < HIST_CAP then
+        histCount = histCount + 1
+    else
+        histHead = (histHead % HIST_CAP) + 1
+    end
+    local slot = histBuf[idx]
+    if slot then
+        slot.t = now; slot.beli = beli; slot.frags = frags
+    else
+        histBuf[idx] = { t = now, beli = beli, frags = frags }
+    end
+
+    while histCount > 1 do
+        local oldest = histBuf[histHead]
+        if oldest and (now - oldest.t) > CONFIG.HistoryWindowSec then
+            histHead = (histHead % HIST_CAP) + 1
+            histCount = histCount - 1
+        else
+            break
+        end
+    end
+end
+
+local function getRatePerSec()
+    if histCount < 2 then return 0, 0 end
+    local lastIdx = ((histHead + histCount - 2) % HIST_CAP) + 1
+    local a = histBuf[histHead]
+    local b = histBuf[lastIdx]
+    if not a or not b then return 0, 0 end
+    local e = b.t - a.t
+    if e <= 0 then return 0, 0 end
+    return (b.beli - a.beli) / e, (b.frags - a.frags) / e
+end
 
 local accountName = LocalPlayer.Name
 local accountDisplay = LocalPlayer.DisplayName or LocalPlayer.Name
@@ -342,21 +353,21 @@ local function findValueObject(name)
     return nil
 end
 
-local function waitValueObject(name, timeout)
-    local deadline = os.clock() + timeout
-    while alive and os.clock() < deadline do
-        local o = findValueObject(name)
-        if o then return o end
-        task.wait(0.25)
-    end
-    return nil
-end
-
 local function readObj(o)
     if not o or not o.Parent then return nil end
     local ok, v = pcall(function() return o.Value end)
     if ok and type(v) == "number" then return v end
     return nil
+end
+
+local function onBeliChange(_, _, delta)
+    if not env.TzuyReadyForWebhook or delta <= 0 then return end
+    farmedSinceReport = farmedSinceReport + delta
+    if farmedSinceReport >= CONFIG.BeliReportStep then
+        pendingGain = pendingGain + farmedSinceReport
+        farmedSinceReport = 0
+        webhookDirty = true
+    end
 end
 
 local function setCurValue(name, newVal)
@@ -370,8 +381,12 @@ local function setCurValue(name, newVal)
     end
 
     local delta = newVal - old
-    for _, fn in ipairs(curListeners[name]) do
-        task.spawn(fn, newVal, old, delta)
+    if name == "Beli" then
+        onBeliChange(newVal, old, delta)
+    end
+    local list = curListeners[name]
+    for i = 1, #list do
+        task.spawn(list[i], newVal, old, delta)
     end
 end
 
@@ -394,48 +409,7 @@ local function bindObject(name, obj)
     end))
 end
 
-task.spawn(function()
-    bindObject("Beli", waitValueObject("Beli", 20))
-    bindObject("Fragments", waitValueObject("Fragments", 20))
-    curState.Ready = (curState.BeliObj ~= nil) or (curState.FragObj ~= nil)
-end)
-
-local pollAcc = 0
-trackConn(RunService.Heartbeat:Connect(function(dt)
-    if not alive then return end
-    pollAcc += dt
-    if pollAcc < CONFIG.PollInterval then return end
-    pollAcc = 0
-
-    if not curState.BeliObj or not curState.BeliObj.Parent then
-        bindObject("Beli", findValueObject("Beli"))
-    end
-    if not curState.FragObj or not curState.FragObj.Parent then
-        bindObject("Fragments", findValueObject("Fragments"))
-    end
-
-    local b = readObj(curState.BeliObj)
-    if b ~= nil then setCurValue("Beli", b) end
-
-    local f = readObj(curState.FragObj)
-    if f ~= nil then setCurValue("Fragments", f) end
-
-    local now = os.clock()
-    table.insert(curHistory, { t = now, beli = curState.Beli, frags = curState.Fragments })
-    while #curHistory > 0 and now - curHistory[1].t > CONFIG.HistoryWindowSec do
-        table.remove(curHistory, 1)
-    end
-end))
-
-local function getRatePerSec()
-    if #curHistory < 2 then return 0, 0 end
-    local a, b = curHistory[1], curHistory[#curHistory]
-    local e = b.t - a.t
-    if e <= 0 then return 0, 0 end
-    return (b.beli - a.beli) / e, (b.frags - a.frags) / e
-end
-
--- ============ TRỢ GIÚP UI (TƯƠNG THÍCH MỌI MÀN HÌNH & CLOUD PHONE) ============
+-- ============ TRỢ GIÚP UI (FIX ĐÓNG/MỞ LẶP & KÉO MƯỢT TRÊN ĐIỆN THOẠI/CLOUD PHONE) ============
 local function getGuiParent()
     if typeof(gethui) == "function" then
         local ok, h = pcall(gethui)
@@ -455,10 +429,13 @@ end
 
 local function makeDraggable(handle, target)
     local dragging, dragStart, startPos, dragInput = false, nil, nil, nil
+    local moved = false
+
     trackConn(handle.InputBegan:Connect(function(input)
         local t = input.UserInputType
         if t == Enum.UserInputType.MouseButton1 or t == Enum.UserInputType.Touch then
             dragging = true
+            moved = false
             dragStart = input.Position
             startPos = target.Position
             dragInput = input
@@ -471,17 +448,25 @@ local function makeDraggable(handle, target)
             end)
         end
     end))
+
     trackConn(UserInputService.InputChanged:Connect(function(input)
         if not dragging then return end
         local t = input.UserInputType
         if t == Enum.UserInputType.MouseMovement or (t == Enum.UserInputType.Touch and input == dragInput) then
             local d = input.Position - dragStart
+            if math.abs(d.X) > 6 or math.abs(d.Y) > 6 then
+                moved = true
+            end
             target.Position = UDim2.new(
                 startPos.X.Scale, startPos.X.Offset + d.X,
                 startPos.Y.Scale, startPos.Y.Offset + d.Y
             )
         end
     end))
+
+    return function()
+        return moved
+    end
 end
 
 -- ============ GUI GIÁM SÁT TIỀN TỆ (MỞ/ĐÓNG BẰNG ẢNH 116294082135305) ============
@@ -544,6 +529,10 @@ local rFragRate = makeRow(5, "Fragments/s")
 local rUptime = makeRow(6, "Hoạt động")
 
 rAcc.Text = "Tài khoản: " .. accountName
+rBeli.Text = "Beli: 0"
+rBeliRate.Text = "Beli/s: 0/s"
+rFrag.Text = "Fragments: 0"
+rFragRate.Text = "Fragments/s: 0/s"
 rUptime.Text = "Hoạt động: 00:00:00"
 
 -- Toggle nhỏ "Exucutor Khi HOP sv"
@@ -570,7 +559,11 @@ local function refreshHopToggle()
 end
 refreshHopToggle()
 
-trackConn(hopExecBtn.MouseButton1Click:Connect(function()
+local lastHopBtnAt = 0
+trackConn(hopExecBtn.Activated:Connect(function()
+    local now = os.clock()
+    if now - lastHopBtnAt < 0.25 then return end
+    lastHopBtnAt = now
     env.TzuyExecOnHop = not env.TzuyExecOnHop
     refreshHopToggle()
     writeServerState(game.JobId, false)
@@ -594,45 +587,32 @@ cTStroke.Thickness = 1.5
 cTStroke.Parent = cToggle
 
 makeDraggable(cHeader, cMain)
-makeDraggable(cToggle, cToggle)
+local wasToggleDragged = makeDraggable(cToggle, cToggle)
 
-trackConn(cToggle.MouseButton1Click:Connect(function()
+-- Dùng Activated + debounce 0.3s + kiểm tra không phải kéo nút -> hết hẳn lỗi đóng xong tự mở lại
+local lastToggleAt = 0
+trackConn(cToggle.Activated:Connect(function()
+    if wasToggleDragged() then return end
+    local now = os.clock()
+    if now - lastToggleAt < 0.3 then return end
+    lastToggleAt = now
     cMain.Visible = not cMain.Visible
 end))
 
 trackConn(UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.KeyCode == Enum.KeyCode.RightShift then
+        local now = os.clock()
+        if now - lastToggleAt < 0.25 then return end
+        lastToggleAt = now
         cMain.Visible = not cMain.Visible
     end
-end))
-
-local hudAcc = 0
-trackConn(RunService.Heartbeat:Connect(function(dt)
-    if not alive or not cMain.Visible then return end
-    hudAcc += dt
-    if hudAcc < CONFIG.HudInterval then return end
-    hudAcc = 0
-
-    local bs, fs = getRatePerSec()
-    rAcc.Text = "Tài khoản: " .. accountName
-    rBeli.Text = "Beli: " .. fmtN(curState.Beli)
-    rBeliRate.Text = "Beli/s: " .. fmtRate(bs)
-    rFrag.Text = "Fragments: " .. fmtN(curState.Fragments)
-    rFragRate.Text = "Fragments/s: " .. fmtRate(fs)
-    rUptime.Text = "Hoạt động: " .. fmtTime(os.clock() - curStart)
 end))
 
 -- ============ WEBHOOK DISCORD (CỘNG DỒN ĐỦ >= 367K BELI MỚI BÁO) ============
 local canWebhook = req ~= nil
 if not canWebhook then
     warn("[Tzuy] Executor không hỗ trợ HTTP request -> tắt webhook")
-end
-
-local function shouldSuppress()
-    if not canWebhook then return true end
-    if os.clock() - curStart < CONFIG.StartupDelay then return true end
-    return false
 end
 
 local function sendWebhook(payload)
@@ -709,26 +689,77 @@ local function flushWebhook()
     })
 end
 
+-- ============ VÒNG LẶP DUY NHẤT 1S (KHÔNG DÙNG HEARTBEAT -> KHÔNG LAG) ============
+local lastBeliStr, lastFragStr, lastBRateStr, lastFRateStr, lastUptimeStr = "", "", "", "", ""
+local lastKeep = os.clock()
+local lastWebhookAt = 0
+
 task.spawn(function()
+    -- Tìm Beli / Fragments lúc mới vào
+    for _ = 1, 20 do
+        if not alive then return end
+        if not curState.BeliObj then bindObject("Beli", findValueObject("Beli")) end
+        if not curState.FragObj then bindObject("Fragments", findValueObject("Fragments")) end
+        if curState.BeliObj and curState.FragObj then break end
+        task.wait(0.5)
+    end
+    curState.Ready = (curState.BeliObj ~= nil) or (curState.FragObj ~= nil)
+
     while alive do
-        task.wait(CONFIG.WebhookInterval)
-        if alive then
+        local now = os.clock()
+        if not env.TzuyReadyForWebhook and (now - curStart) >= CONFIG.StartupDelay then
+            env.TzuyReadyForWebhook = true
+        end
+
+        -- Gắn lại object nếu bị reset khi respawn
+        if not curState.BeliObj or not curState.BeliObj.Parent then
+            bindObject("Beli", findValueObject("Beli"))
+        end
+        if not curState.FragObj or not curState.FragObj.Parent then
+            bindObject("Fragments", findValueObject("Fragments"))
+        end
+
+        local b = readObj(curState.BeliObj)
+        if b ~= nil then setCurValue("Beli", b) end
+        local f = readObj(curState.FragObj)
+        if f ~= nil then setCurValue("Fragments", f) end
+
+        pushHistory(now, curState.Beli, curState.Fragments)
+
+        -- Chỉ cập nhật chữ trên HUD khi menu đang mở và giá trị thực sự thay đổi
+        if cMain.Visible then
+            local bs, fs = getRatePerSec()
+            local bStr = "Beli: " .. fmtN(curState.Beli)
+            local brStr = "Beli/s: " .. fmtRate(bs)
+            local fStr = "Fragments: " .. fmtN(curState.Fragments)
+            local frStr = "Fragments/s: " .. fmtRate(fs)
+            local upStr = "Hoạt động: " .. fmtTime(now - curStart)
+
+            if bStr ~= lastBeliStr then lastBeliStr = bStr; rBeli.Text = bStr end
+            if brStr ~= lastBRateStr then lastBRateStr = brStr; rBeliRate.Text = brStr end
+            if fStr ~= lastFragStr then lastFragStr = fStr; rFrag.Text = fStr end
+            if frStr ~= lastFRateStr then lastFRateStr = frStr; rFragRate.Text = frStr end
+            if upStr ~= lastUptimeStr then lastUptimeStr = upStr; rUptime.Text = upStr end
+        end
+
+        -- Gửi webhook khi đủ mốc 367k
+        if webhookDirty and (now - lastWebhookAt) >= CONFIG.WebhookCooldown then
+            lastWebhookAt = now
             pcall(flushWebhook)
         end
+
+        -- Keep-Alive chống AFK mỗi 40s
+        if (now - lastKeep) >= CONFIG.KeepAliveSec then
+            lastKeep = now
+            pcall(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.new())
+            end)
+        end
+
+        task.wait(CONFIG.LoopInterval)
     end
 end)
-
-local function onBeliChange(_, _, delta)
-    if shouldSuppress() or delta <= 0 then return end
-    farmedSinceReport = farmedSinceReport + delta
-    if farmedSinceReport >= CONFIG.BeliReportStep then
-        pendingGain = pendingGain + farmedSinceReport
-        farmedSinceReport = 0
-        webhookDirty = true
-    end
-end
-
-table.insert(curListeners.Beli, function(nv, ov, d) onBeliChange(nv, ov, d) end)
 
 env.TzuyCurrency = {
     Get = function()
